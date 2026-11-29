@@ -3,8 +3,7 @@ import { Slide, Theme, EmergencyState, TransitionSettings, AudienceAlert, Audien
 import { BroadcastService, BroadcastPayload } from '../services/broadcast';
 import { StorageService } from '../services/storage';
 import { Flame, Megaphone, Bell } from 'lucide-react';
-import { getOutputFontSize } from '../utils/fontSize';
-import { useAutoFitFontSize } from '../utils/useAutoFitFontSize';
+import { SlideTextBands } from './SlideTextBands';
 import { FullscreenVideoPlayer } from './FullscreenVideoPlayer';
 
 function isVideoUrl(url?: string | null, bgType?: Slide['backgroundType']): boolean {
@@ -104,8 +103,6 @@ export const AudienceOutputWindow: React.FC = () => {
   const [isVideoPlaying, setIsVideoPlaying] = useState<boolean>(() => !!fullscreenVideoUrl);
   const videoRef = useRef<HTMLVideoElement>(null);
   const bgVideoRef = useRef<HTMLVideoElement>(null);
-  const audienceSlideContainerRef = useRef<HTMLDivElement>(null);
-  const audienceSlideTextRef = useRef<HTMLDivElement>(null);
 
   // Global and item-level looping video backgrounds
   const [globalVideoBgUrl, setGlobalVideoBgUrl] = useState<string | null>(() => {
@@ -149,28 +146,6 @@ export const AudienceOutputWindow: React.FC = () => {
     globalVideoBgUrl?: string | null;
     itemVideoBgUrl?: string | null;
   }>({});
-
-  // Detect actual screen resolution for scaling
-  const [screenInfo, setScreenInfo] = useState({
-    width: window.screen.width,
-    height: window.screen.height,
-    pixelRatio: window.devicePixelRatio || 1
-  });
-
-  useEffect(() => {
-    const updateScreen = () => {
-      setScreenInfo({
-        width: window.screen.width,
-        height: window.screen.height,
-        pixelRatio: window.devicePixelRatio || 1
-      });
-    };
-    window.addEventListener('resize', updateScreen);
-    return () => window.removeEventListener('resize', updateScreen);
-  }, []);
-
-  // Base font vw derived from the theme fontSize setting + screen width
-  const baseFontVw = (theme.fontSize / 1920) * 100;
 
   const churchProfile = StorageService.getChurchProfile();
 
@@ -412,19 +387,10 @@ export const AudienceOutputWindow: React.FC = () => {
 
   // Compute font style for current slide content
   const isFarMode = audienceViewMode === 'far';
-  const slideText = liveSlide?.content || '';
-  const { fontSize: dynFontSize, lineHeight: dynLineHeight, maxWidth: dynMaxWidth } =
-    getOutputFontSize(slideText, baseFontVw, screenInfo.width, audienceViewMode);
 
-  const dynFontVw = parseFloat(dynFontSize) || Math.max(2.5, baseFontVw);
-  const audienceFittedPx = useAutoFitFontSize(
-    audienceSlideContainerRef,
-    audienceSlideTextRef,
-    [liveSlide?.id, liveSlide?.content, theme.fontSize, theme.fontFamily, audienceViewMode, dynFontSize],
-    { minPx: 18, maxPx: 140, startVw: dynFontVw }
-  );
-
-  const contentPadding = isFarMode ? 'py-[2.5vh] px-[2.5vw]' : 'py-[4vh] px-[5vw]';
+  // The bands themselves are rendered by SlideTextBands in the same 1920x1080
+  // design space the monitors use, so both screens agree.
+  const contentPadding = isFarMode ? 'py-[0.5vh] px-[3vw]' : 'py-[0.5vh] px-[5vw]';
   const effectiveScrimOpacity = isFarMode ? Math.max(theme.scrimOpacity, 0.88) : theme.scrimOpacity;
 
   // Compute transition animation style
@@ -674,68 +640,13 @@ export const AudienceOutputWindow: React.FC = () => {
                   )}
                 </div>
               ) : (
-                /* ── FULLSCREEN CENTERED MODE ── */
-                <div
-                  className="m-auto flex flex-col items-center justify-center text-center h-full max-h-[90vh]"
-                  style={{ maxWidth: dynMaxWidth, width: '100%' }}
-                >
-                  {/* Section / title badge — only for text slides */}
-                  {(liveSlide.title || liveSlide.sectionLabel) && (
-                    <div
-                      className={`font-black uppercase tracking-[0.25em] mb-[2vh] rounded-full inline-block shrink-0 ${
-                        isFarMode
-                          ? 'text-amber-200 bg-black/90 px-[2.6vw] py-[0.9vh] border-2 border-amber-400/80 shadow-[0_8px_28px_rgba(0,0,0,0.95)]'
-                          : 'text-white/60 bg-black/80 px-[2vw] py-[0.6vh] border border-white/15'
-                      }`}
-                      style={{ fontSize: isFarMode ? 'clamp(1rem, 2.1vw, 2.2rem)' : 'clamp(0.55rem, 1.1vw, 1.1rem)' }}
-                    >
-                      {liveSlide.title || liveSlide.sectionLabel}
-                    </div>
-                  )}
-
-                  {/* Main text */}
-                  <div
-                    ref={audienceSlideContainerRef}
-                    className="w-full flex-1 min-h-0 max-h-[72vh] flex items-center justify-center overflow-hidden"
-                  >
-                    <div
-                      ref={audienceSlideTextRef}
-                      className={`${isFarMode ? 'font-black' : 'font-extrabold'} text-white whitespace-pre-line drop-shadow-[0_4px_16px_rgba(0,0,0,0.95)]`}
-                      style={{
-                        fontFamily: theme.fontFamily,
-                        fontSize: audienceFittedPx ? `${audienceFittedPx}px` : dynFontSize,
-                        lineHeight: dynLineHeight,
-                        textAlign: theme.align as any,
-                        color: isFarMode ? '#ffffff' : theme.textColor,
-                        letterSpacing: isFarMode
-                          ? (theme.letterSpacing && theme.letterSpacing !== 'normal' ? theme.letterSpacing : '0.02em')
-                          : (theme.letterSpacing || 'normal'),
-                        textTransform: (theme.textTransform as any) || 'none',
-                        textShadow: isFarMode
-                          ? '0 6px 24px rgba(0,0,0,1), 0 0 12px rgba(0,0,0,0.98), 0 2px 4px rgba(0,0,0,1)'
-                          : undefined,
-                        WebkitTextStroke: isFarMode ? '0.018em rgba(0,0,0,0.75)' : undefined,
-                        width: '100%'
-                      }}
-                    >
-                      {liveSlide.content}
-                    </div>
-                  </div>
-
-                  {/* Subtitle / scripture reference */}
-                  {liveSlide.subtitle && (
-                    <div
-                      className={`mt-[2.5vh] tracking-wider uppercase shrink-0 ${
-                        isFarMode
-                          ? 'font-black text-amber-300 drop-shadow-[0_4px_14px_rgba(0,0,0,1)]'
-                          : 'font-bold text-white/70 opacity-90'
-                      }`}
-                      style={{ fontSize: isFarMode ? 'clamp(1.1rem, 2.4vw, 2.6rem)' : 'clamp(0.7rem, 1.4vw, 1.4rem)' }}
-                    >
-                      {liveSlide.subtitle}
-                    </div>
-                  )}
-                </div>
+                /* Same band renderer as the monitors, so the screens match exactly */
+                <SlideTextBands
+                  slide={liveSlide}
+                  theme={theme}
+                  farMode={isFarMode}
+                  emptyLabel="Output clear"
+                />
               )}
             </div>
           )}

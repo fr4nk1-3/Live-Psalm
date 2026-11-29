@@ -1,6 +1,7 @@
 import React from 'react';
 import { Theme, Slide, MediaAsset, PlaylistItem } from '../types/presentation';
 import { StorageService } from '../services/storage';
+import { CustomFont } from '../services/fontVault';
 import { cn } from '../lib/utils';
 import { Button } from './ui/button';
 import { Input } from './ui/input';
@@ -12,10 +13,18 @@ import { Switch } from './ui/switch';
 import { Separator } from './ui/separator';
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetDescription } from './ui/sheet';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from './ui/select';
+import { SlideCanvas } from './CenterWorkspace';
 
 interface InspectorPanelProps {
   theme: Theme;
   onUpdateTheme: (updated: Partial<Theme>) => void;
+  /** Present when the selected item carries its own slide settings */
+  onResetThemeOverride?: () => void;
+  /** True when the settings being edited belong to one song or passage */
+  itemScoped?: boolean;
+  /** Fonts uploaded by the operator and registered as @font-face */
+  customFonts?: CustomFont[];
+  onUploadFont?: (file: File) => void;
   activeSlide: Slide | null;
   activeItem?: PlaylistItem | null;
   onUpdateSlide: (updated: Partial<Slide>) => void;
@@ -31,9 +40,16 @@ interface InspectorPanelProps {
 
 const FONT_STACK = ['Inter', 'Cinzel', 'Outfit', 'Montserrat', 'Playfair Display'];
 
+const clampInt = (value: number, min: number, max: number) =>
+  Math.min(max, Math.max(min, Math.round(value)));
+
 export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   theme,
   onUpdateTheme,
+  onResetThemeOverride,
+  itemScoped = false,
+  customFonts = [],
+  onUploadFont,
   activeSlide,
   activeItem,
   onUpdateSlide,
@@ -49,6 +65,12 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   const images = mediaList.filter(m => m.type !== 'video');
   const videos = mediaList.filter(m => m.type === 'video');
   const isScripture = activeSlide?.sectionLabel === 'Scripture';
+  const scopedFonts = customFonts.filter(font => !FONT_STACK.includes(font.family));
+  const mainSize = Math.min(200, Math.max(24, Math.round(theme.fontSize || 120)));
+  const topSize = Math.min(70, Math.max(8, Math.round(theme.topFontSize ?? 35)));
+  const bottomSize = Math.min(70, Math.max(8, Math.round(theme.bottomFontSize ?? 30)));
+  const showTop = theme.showTopZone !== false;
+  const showBottom = theme.showBottomZone !== false;
 
   const backgroundValue = activeSlide?.backgroundUrl || '__default__';
 
@@ -58,13 +80,56 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
         <SheetHeader>
           <SheetTitle>Slide settings</SheetTitle>
           <SheetDescription>
-            {activeSlide
+            {itemScoped
+              ? `${activeItem?.type === 'bible' ? 'This passage' : 'This song'} keeps its own look. ${
+                  activeSlide ? `${activeSlide.sectionLabel || 'Slide'} · ${activeItem?.title ?? ''}` : ''
+                }`
+              : activeSlide
               ? `${activeSlide.sectionLabel || 'Slide'} · ${activeItem?.title ?? 'No item selected'}`
               : 'Select a slide to adjust its text, type and background.'}
           </SheetDescription>
         </SheetHeader>
 
         <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-4 py-4">
+          {itemScoped && (
+            <div className="flex items-start justify-between gap-2 rounded-md border border-border bg-muted/40 px-2.5 py-2">
+              <div className="min-w-0">
+                <p className="text-xs font-medium text-foreground">
+                  {activeItem?.type === 'bible' ? 'Passage settings' : 'Song settings'}
+                </p>
+                <p className="mt-0.5 text-2xs leading-relaxed text-muted-foreground">
+                  These changes stay with “{activeItem?.title}”. Other songs and passages keep the service theme.
+                </p>
+              </div>
+              {onResetThemeOverride && (
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  onClick={onResetThemeOverride}
+                  className="shrink-0 text-muted-foreground hover:text-destructive"
+                >
+                  Reset
+                </Button>
+              )}
+            </div>
+          )}
+
+          {/* Live designer canvas — every control below updates it immediately */}
+          <div
+            className="relative overflow-hidden rounded-md border border-border bg-black"
+            style={{ aspectRatio: '16/9', containerType: 'size' }}
+            title="Live preview of this slide"
+          >
+            <SlideCanvas
+              slide={activeSlide}
+              theme={theme}
+              label="Slide preview"
+              isLive={false}
+              itemVideoBgUrl={activeItem?.videoBackgroundUrl}
+              globalVideoBgUrl={globalVideoBgUrl}
+            />
+          </div>
+
           {/* Content */}
           <FieldGroup title="Content">
             {!activeSlide ? (
@@ -83,10 +148,36 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               <Textarea
                 value={activeSlide.content}
                 onChange={e => onUpdateSlide({ content: e.target.value })}
-                placeholder="Slide text"
+                placeholder="Main text"
                 className="h-32"
                 aria-label="Slide text"
               />
+            )}
+
+            {activeSlide && (
+              <>
+                <Field label="Top line" hint="Shown in the top band, above the main text.">
+                  <Input
+                    value={activeSlide.title || ''}
+                    onChange={e => onUpdateSlide({ title: e.target.value })}
+                    placeholder={activeSlide.sectionLabel || 'Section or song title'}
+                    aria-label="Top band text"
+                  />
+                </Field>
+
+                <Field label="Bottom line" hint="Shown in the bottom band, below the main text.">
+                  <Input
+                    value={activeSlide.subtitle || ''}
+                    onChange={e => onUpdateSlide({ subtitle: e.target.value })}
+                    placeholder={
+                      activeSlide.bibleMeta
+                        ? `${activeSlide.bibleMeta.book} ${activeSlide.bibleMeta.chapter}:${activeSlide.bibleMeta.verse}`
+                        : 'Reference or translation'
+                    }
+                    aria-label="Bottom band text"
+                  />
+                </Field>
+              </>
             )}
           </FieldGroup>
 
@@ -94,9 +185,62 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             <>
               <Separator />
 
+              {/* Sections — VideoPsalm-style top / main / bottom bands */}
+              <FieldGroup
+                title="Sections"
+                description="Top and bottom sit at the screen edges; the main band keeps almost the whole frame."
+              >
+                <ZoneSizeRow
+                  label="Top"
+                  value={topSize}
+                  min={8}
+                  max={70}
+                  enabled={showTop}
+                  onToggle={value => onUpdateTheme({ showTopZone: value })}
+                  onChange={value => onUpdateTheme({ topFontSize: value })}
+                />
+                <ZoneSizeRow
+                  label="Main"
+                  value={mainSize}
+                  min={24}
+                  max={200}
+                  onChange={value => onUpdateTheme({ fontSize: value })}
+                />
+                <ZoneSizeRow
+                  label="Bottom"
+                  value={bottomSize}
+                  min={8}
+                  max={70}
+                  enabled={showBottom}
+                  onToggle={value => onUpdateTheme({ showBottomZone: value })}
+                  onChange={value => onUpdateTheme({ bottomFontSize: value })}
+                />
+              </FieldGroup>
+
+              <Separator />
+
               {/* Type */}
               <FieldGroup title="Type">
-                <Field label="Font">
+                <Field
+                  label="Font"
+                  action={
+                    onUploadFont && (
+                      <label className="cursor-pointer text-2xs font-medium text-muted-foreground underline-offset-2 hover:text-foreground hover:underline">
+                        Upload
+                        <input
+                          type="file"
+                          accept=".ttf,.otf,.woff,.woff2,font/*"
+                          className="hidden"
+                          onChange={e => {
+                            const file = e.target.files?.[0];
+                            if (file) onUploadFont(file);
+                            e.target.value = '';
+                          }}
+                        />
+                      </label>
+                    )
+                  }
+                >
                   <Select value={theme.fontFamily} onValueChange={value => onUpdateTheme({ fontFamily: value })}>
                     <SelectTrigger aria-label="Font family">
                       <SelectValue />
@@ -107,39 +251,57 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                           <span style={{ fontFamily: font }}>{font}</span>
                         </SelectItem>
                       ))}
+                      {scopedFonts.length > 0 && (
+                        <>
+                          <GroupLabel>Uploaded</GroupLabel>
+                          {scopedFonts.map(font => (
+                            <SelectItem key={font.id} value={font.family}>
+                              <span style={{ fontFamily: font.family }}>{font.family}</span>
+                            </SelectItem>
+                          ))}
+                        </>
+                      )}
                     </SelectContent>
                   </Select>
                 </Field>
 
-                <Field
-                  label="Size"
-                  action={
-                    <span className="tabular text-2xs text-muted-foreground">{theme.fontSize} px</span>
-                  }
-                >
-                  <div className="flex items-center gap-2">
-                    <Slider
-                      value={[theme.fontSize]}
-                      min={24}
-                      max={200}
-                      step={1}
-                      onValueChange={([value]) => onUpdateTheme({ fontSize: value })}
-                      aria-label="Font size"
-                    />
-                    <Input
-                      type="number"
-                      min={8}
-                      max={300}
-                      value={theme.fontSize}
-                      onChange={e => {
-                        const value = parseInt(e.target.value, 10);
-                        if (!Number.isNaN(value) && value >= 8) onUpdateTheme({ fontSize: value });
-                      }}
-                      className="tabular h-7 w-14 shrink-0 px-1 text-center text-xs"
-                      aria-label="Font size in pixels"
-                    />
-                  </div>
-                </Field>
+                <div className="grid grid-cols-2 gap-2">
+                  <Field label="Weight">
+                    <Select
+                      value={theme.fontWeight}
+                      onValueChange={value => onUpdateTheme({ fontWeight: value })}
+                    >
+                      <SelectTrigger aria-label="Font weight">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="400">Regular</SelectItem>
+                        <SelectItem value="600">Semibold</SelectItem>
+                        <SelectItem value="700">Bold</SelectItem>
+                        <SelectItem value="800">Extrabold</SelectItem>
+                        <SelectItem value="900">Black</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </Field>
+
+                  <Field label="Case">
+                    <Select
+                      value={theme.textTransform || 'none'}
+                      onValueChange={value =>
+                        onUpdateTheme({ textTransform: value as Theme['textTransform'] })
+                      }
+                    >
+                      <SelectTrigger aria-label="Text case">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="none">As typed</SelectItem>
+                        <SelectItem value="uppercase">UPPERCASE</SelectItem>
+                        <SelectItem value="capitalize">Capitalise</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </Field>
+                </div>
 
                 <Field label="Alignment">
                   <div className="grid grid-cols-3 gap-1 rounded-md border border-border bg-background/60 p-0.5">
@@ -170,7 +332,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                       label="Text colour"
                     />
                   </Field>
-                  <Field label="Accent colour">
+                  <Field label="Accent colour" hint="Used by the top band pill.">
                     <ColorField
                       value={theme.accentColor}
                       onChange={value => onUpdateTheme({ accentColor: value })}
@@ -207,7 +369,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                       <SelectItem value="__default__">Theme default</SelectItem>
                       {images.length > 0 && (
                         <>
-                          <SelectGroupLabel>Images</SelectGroupLabel>
+                          <GroupLabel>Images</GroupLabel>
                           {images.map(asset => (
                             <SelectItem key={asset.id} value={asset.url}>
                               {asset.id === 'media-logo-main' || asset.type === 'logo'
@@ -219,7 +381,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                       )}
                       {videos.length > 0 && (
                         <>
-                          <SelectGroupLabel>Motion loops</SelectGroupLabel>
+                          <GroupLabel>Motion loops</GroupLabel>
                           {videos.map(asset => (
                             <SelectItem key={asset.id} value={asset.url}>
                               {asset.name}
@@ -299,8 +461,68 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   );
 };
 
-function ColorField({
+/** One VideoPsalm-style band: label, visibility toggle and its own size cap. */
+function ZoneSizeRow({
+  label,
   value,
+  min,
+  max,
+  enabled,
+  onToggle,
+  onChange
+}: {
+  label: string;
+  value: number;
+  min: number;
+  max: number;
+  enabled?: boolean;
+  onToggle?: (enabled: boolean) => void;
+  onChange: (value: number) => void;
+}) {
+  return (
+    <div className="rounded-md border border-border bg-muted/25 px-2.5 py-2">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-xs font-medium text-foreground">{label}</span>
+        <div className="flex items-center gap-2">
+          <span className="tabular text-2xs text-muted-foreground">
+            {value} px · max {max}
+          </span>
+          {onToggle && (
+            <Switch
+              checked={enabled !== false}
+              onCheckedChange={next => onToggle(next)}
+              aria-label={`${label} band`}
+            />
+          )}
+        </div>
+      </div>
+      <div className={cn('mt-1.5 flex items-center gap-2', enabled === false && 'opacity-50')}>
+        <Slider
+          value={[value]}
+          min={min}
+          max={max}
+          step={1}
+          onValueChange={([next]) => onChange(next)}
+          aria-label={`${label} size`}
+        />
+        <Input
+          type="number"
+          min={min}
+          max={max}
+          value={value}
+          onChange={e => {
+            const next = parseInt(e.target.value, 10);
+            if (!Number.isNaN(next)) onChange(clampInt(next, min, max));
+          }}
+          className="tabular h-7 w-16 shrink-0 px-1 text-center text-xs"
+          aria-label={`${label} size in pixels`}
+        />
+      </div>
+    </div>
+  );
+}
+
+function ColorField({ value,
   onChange,
   label
 }: {
@@ -329,7 +551,6 @@ function GroupLabel({ children }: { children: React.ReactNode }) {
     <div className="px-2 py-1.5 text-2xs font-medium uppercase tracking-[0.06em] text-muted-foreground">{children}</div>
   );
 }
-const SelectGroupLabel = GroupLabel;
 
 function LayerRow({ label, detail, onClear }: { label: string; detail: string; onClear?: () => void }) {
   return (

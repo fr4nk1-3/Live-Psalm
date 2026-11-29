@@ -8,9 +8,10 @@ export function useAutoFitFontSize(
   containerRef: RefObject<HTMLElement | null>,
   textRef: RefObject<HTMLElement | null>,
   deps: unknown[],
-  options: { minPx?: number; maxPx?: number; startVw?: number } = {}
+  options: { minPx?: number; maxPx?: number; startVw?: number; startPx?: number } = {}
 ): number | null {
   const { minPx = 16, maxPx = 160, startVw = 6.5 } = options;
+  const explicitStart = options.startPx;
   const [fittedPx, setFittedPx] = useState<number | null>(null);
 
   useLayoutEffect(() => {
@@ -23,7 +24,10 @@ export function useAutoFitFontSize(
       const availH = container.clientHeight;
       if (availW <= 0 || availH <= 0) return;
 
-      const startPx = Math.min(maxPx, Math.max(minPx, Math.round((window.innerWidth * startVw) / 100)));
+      const startPx =
+        explicitStart !== undefined
+          ? Math.min(maxPx, Math.max(minPx, Math.round(explicitStart)))
+          : Math.min(maxPx, Math.max(minPx, Math.round((window.innerWidth * startVw) / 100)));
 
       // Binary search for the largest font size (in px) that fits inside availW x availH
       let lo = minPx;

@@ -32,6 +32,7 @@ import {
 import { getFlexibleFontSize } from '../utils/fontSize';
 import { StorageService } from '../services/storage';
 import { cn } from '../lib/utils';
+import { SlideTextBands } from './SlideTextBands';
 import { Button } from './ui/button';
 import { Input } from './ui/input';
 import { Badge } from './ui/badge';
@@ -41,8 +42,6 @@ import { AudioMeter } from './AudioMeter';
 import { useAudioLevels, useAudioSettings, useStreamStatus } from '../hooks/useAudio';
 import { audioMonitor } from '../services/audioMonitor';
 import { SceneCanvas } from '../scene/SceneCanvas';
-import { useAutoFitFontSize } from '../utils/useAutoFitFontSize';
-import { getOutputFontSize } from '../utils/fontSize';
 import { ScenePanel } from '../scene/ScenePanel';
 import { getActiveScene, getPreviewScene, sceneLibrary, useSceneLibrary } from '../scene/store';
 import { setSceneCanvas } from '../services/sceneCanvas';
@@ -68,6 +67,8 @@ interface CenterWorkspaceProps {
   previewSlide: Slide | null;
   liveSlide: Slide | null;
   activeTheme: Theme;
+  /** Theme of the item that is actually on air (may differ from the selection) */
+  liveTheme?: Theme;
   audienceViewMode?: 'near' | 'far';
   quickPinnedItems?: QuickPinnedItem[];
   lastViewedSlideMap?: Record<string, string>;
@@ -77,6 +78,10 @@ interface CenterWorkspaceProps {
   onTranslateActiveBible?: (targetVersionId?: string, specificSlide?: Slide) => void;
   onSwitchBibleTranslation?: (primaryId: string, parallelId: string | null) => void;
   mediaList?: MediaAsset[];
+  /** Media selected in the library — shown in Preview only until presented */
+  previewMedia?: MediaAsset | null;
+  onPresentPreviewMedia?: (media: MediaAsset) => void;
+  onClearPreviewMedia?: () => void;
   /** Global persistent video BG URL for preview (from App state) */
   globalVideoBgUrl?: string | null;
   onSelectSlidePreview: (slide: Slide) => void;
@@ -172,7 +177,7 @@ const PAD_KEYS: { key: string; freq: number }[] = [
 ];
 
 /** Renders a 16:9 slide canvas — shared by both PREVIEW and PROGRAM monitors */
-const SlideCanvas: React.FC<{
+export const SlideCanvas: React.FC<{
   slide: Slide | null;
   theme: Theme;
   label: string;
@@ -185,38 +190,6 @@ const SlideCanvas: React.FC<{
   const isFarPreview = isLive && audienceViewMode === 'far';
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [liveTimecode, setLiveTimecode] = useState<{ current: number; duration: number } | null>(null);
-  const textContainerRef = React.useRef<HTMLDivElement>(null);
-  const textContentRef = React.useRef<HTMLDivElement>(null);
-  // The monitor reproduces the audience layout in a fixed 1920x1080 design
-  // space and scales it to the frame, so type, wrapping and spacing match.
-  const [frameSize, setFrameSize] = useState({ width: 0, height: 0 });
-  React.useEffect(() => {
-    const element = textContainerRef.current?.parentElement;
-    if (!element || typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(entries => {
-      const rect = entries[0]?.contentRect;
-      if (rect && rect.width > 0 && rect.height > 0) {
-        setFrameSize({ width: rect.width, height: rect.height });
-      }
-    });
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, []);
-  const designScale = frameSize.width ? frameSize.width / 1920 : 0;
-  const outputSizing = React.useMemo(() => {
-    const baseVw = ((theme.fontSize || 48) / 1920) * 100;
-    return getOutputFontSize(slide?.content || '', baseVw, 1920, audienceViewMode);
-  }, [slide?.content, theme.fontSize, audienceViewMode]);
-  const designMaxWidthPct = parseFloat(outputSizing.maxWidth) || 88;
-  const designFontPx = (parseFloat(outputSizing.fontSize) / 100) * 1920;
-  const designContainerRef = React.useRef<HTMLDivElement>(null);
-  const designTextRef = React.useRef<HTMLDivElement>(null);
-  const fittedDesignPx = useAutoFitFontSize(
-    designContainerRef,
-    designTextRef,
-    [slide?.content, slide?.title, theme.fontFamily, theme.fontSize, audienceViewMode, frameSize.width],
-    { minPx: 16, maxPx: 160, startVw: 6.5 }
-  );
 
   const slideBgUrl = slide?.backgroundUrl ?? null;
   // An explicit backgroundType wins. A blob: URL has no extension, so the
@@ -280,10 +253,6 @@ const SlideCanvas: React.FC<{
     return `${m}:${sec.toString().padStart(2, '0')}`;
   };
 
-  const baseFontPx = isFarPreview ? 30 : isLive ? 22 : 18;
-  const { fontSize: scaledFontPx, lineHeight } = getFlexibleFontSize(slide?.content || '', baseFontPx);
-  const fontScale = parseFloat(scaledFontPx) / baseFontPx;
-
   return (
     <div className="absolute inset-0 flex items-center justify-center overflow-hidden bg-black">
       {/* Background layer */}
@@ -330,64 +299,14 @@ const SlideCanvas: React.FC<{
         </div>
       )}
 
-      {/* Slide text — laid out at 1920x1080 and scaled, matching the audience */}
-      <div ref={textContainerRef} className="pointer-events-none absolute inset-0 z-10 overflow-hidden">
-        <div
-          className="absolute left-0 top-0 origin-top-left"
-          style={{ width: 1920, height: 1080, transform: `scale(${designScale || 1})` }}
-        >
-          <div className="flex h-full w-full flex-col items-center justify-center text-center">
-            {slide ? (
-              isPureMediaSlide ? null : (
-                <>
-                  {(slide.title || slide.sectionLabel) && (
-                    <div
-                      className="mb-[28px] shrink-0 whitespace-nowrap rounded-full border border-white/15 bg-black/80 px-[38px] py-[7px] font-black uppercase tracking-[0.25em] text-white/60"
-                      style={{ fontSize: '21px' }}
-                    >
-                      {slide.title || slide.sectionLabel}
-                    </div>
-                  )}
-                  <div
-                    ref={designContainerRef}
-                    className="flex w-full items-center justify-center overflow-hidden"
-                    style={{ maxWidth: `${designMaxWidthPct}%`, height: '72%' }}
-                  >
-                    <div
-                      ref={designTextRef}
-                      className="w-full whitespace-pre-line font-extrabold text-white drop-shadow-[0_4px_16px_rgba(0,0,0,0.95)]"
-                      style={{
-                        fontFamily: theme.fontFamily,
-                        fontSize: `${fittedDesignPx ?? designFontPx}px`,
-                        lineHeight: outputSizing.lineHeight,
-                        textAlign: theme.align,
-                        color: theme.textColor,
-                        letterSpacing: theme.letterSpacing || 'normal',
-                        textTransform: theme.textTransform || 'none'
-                      }}
-                    >
-                      {slide.content}
-                    </div>
-                  </div>
-                  {(slide.subtitle || slide.bibleMeta) && (
-                    <div
-                      className="mt-[24px] shrink-0 whitespace-nowrap uppercase tracking-[0.18em] text-white/55"
-                      style={{ fontSize: '26px' }}
-                    >
-                      {slide.subtitle ||
-                        (slide.bibleMeta
-                          ? `${slide.bibleMeta.book} ${slide.bibleMeta.chapter}:${slide.bibleMeta.verse}`
-                          : '')}
-                    </div>
-                  )}
-                </>
-              )
-            ) : (
-              <span className="text-[40px] text-white/25">{isLive ? 'Output clear' : 'No slide selected'}</span>
-            )}
-          </div>
-        </div>
-      </div>    </div>
+      {/* Slide text — one shared band renderer, identical on every screen */}
+      <SlideTextBands
+        slide={slide}
+        theme={theme}
+        farMode={isFarPreview}
+        emptyLabel={isLive ? 'Output clear' : 'No slide selected'}
+      />
+    </div>
   );
 };
 
@@ -511,6 +430,7 @@ export const CenterWorkspace: React.FC<CenterWorkspaceProps> = ({
   previewSlide,
   liveSlide,
   activeTheme,
+  liveTheme,
   audienceViewMode = 'near',
   quickPinnedItems = [],
   lastViewedSlideMap = {},
@@ -520,6 +440,9 @@ export const CenterWorkspace: React.FC<CenterWorkspaceProps> = ({
   onTranslateActiveBible,
   onSwitchBibleTranslation,
   mediaList = [],
+  previewMedia = null,
+  onPresentPreviewMedia,
+  onClearPreviewMedia,
   globalVideoBgUrl,
   onSelectSlidePreview,
   onSendSlideLive,
@@ -856,6 +779,8 @@ export const CenterWorkspace: React.FC<CenterWorkspaceProps> = ({
             <span className="min-w-0 truncate text-2xs text-muted-foreground">
               {previewKind === 'scene'
                 ? previewScene?.name || 'No scene'
+                : previewMedia
+                ? previewMedia.name
                 : previewSlide?.sectionLabel || previewSlide?.title || 'Nothing selected'}
             </span>
           </header>
@@ -882,6 +807,33 @@ export const CenterWorkspace: React.FC<CenterWorkspaceProps> = ({
                   <span className="text-2xs text-white/30">No scene in preview</span>
                 </div>
               )
+            ) : previewMedia ? (
+              <div
+                className="absolute inset-0"
+                onDoubleClick={() => onPresentPreviewMedia?.(previewMedia)}
+                title={`Double-click to present ${previewMedia.name}`}
+              >
+                {previewMedia.type === 'video' ? (
+                  <video
+                    key={previewMedia.id}
+                    src={previewMedia.url}
+                    className="h-full w-full object-contain"
+                    muted
+                    loop
+                    autoPlay
+                    playsInline
+                  />
+                ) : (
+                  <img
+                    src={previewMedia.url}
+                    alt={previewMedia.name}
+                    className="h-full w-full object-contain"
+                  />
+                )}
+                <span className="pointer-events-none absolute bottom-1 left-1 rounded-sm bg-black/70 px-1 text-[10px] leading-4 text-white/80">
+                  {previewMedia.type === 'video' ? 'Video · double-click to present' : 'Image · double-click to present'}
+                </span>
+              </div>
             ) : previewSlide ? (
               <SlideCanvas
                 slide={previewSlide}
@@ -905,13 +857,18 @@ export const CenterWorkspace: React.FC<CenterWorkspaceProps> = ({
                 ? previewScene
                   ? `${previewScene.elements.length} elements`
                   : 'Choose a scene in the library'
+                : previewMedia
+                ? 'Selected media — present it to put it on air'
                 : previewSlide?.content?.slice(0, 64) || 'Choose an item in the service'}
             </span>
             <div className="flex shrink-0 items-center gap-1">
               <div className="flex rounded-sm border border-border bg-background/60 p-0.5">
                 <button
                   type="button"
-                  onClick={() => setPreviewKind('slide')}
+                  onClick={() => {
+                    setPreviewKind('slide');
+                    onClearPreviewMedia?.();
+                  }}
                   className={cn(
                     'h-5 rounded-[2px] px-1.5 text-2xs transition-colors',
                     previewKind === 'slide' ? 'bg-accent text-accent-foreground' : 'text-muted-foreground hover:text-foreground'
@@ -938,6 +895,14 @@ export const CenterWorkspace: React.FC<CenterWorkspaceProps> = ({
                 onClick={() => previewScene && sceneLibrary.setActiveScene(previewScene.id)}
               >
                 Send to broadcast
+              </Button>
+            ) : previewMedia ? (
+              <Button
+                size="xs"
+                variant="secondary"
+                onClick={() => onPresentPreviewMedia?.(previewMedia)}
+              >
+                Present
               </Button>
             ) : (
               <Button
@@ -973,7 +938,7 @@ export const CenterWorkspace: React.FC<CenterWorkspaceProps> = ({
             {liveSlide ? (
               <SlideCanvas
                 slide={liveSlide}
-                theme={activeTheme}
+                theme={liveTheme || activeTheme}
                 label="Program"
                 isLive={true}
                 audienceViewMode={audienceViewMode}
@@ -1017,12 +982,6 @@ export const CenterWorkspace: React.FC<CenterWorkspaceProps> = ({
                 >
                   Stop
                 </button>
-              </div>
-            )}
-
-            {liveSlide && (
-              <div className="absolute bottom-1.5 right-1.5 z-20 rounded-sm bg-black/60 px-1.5 py-0.5 text-2xs text-white/70">
-                {liveSlide.sectionLabel || liveSlide.title || 'Live'}
               </div>
             )}
           </div>

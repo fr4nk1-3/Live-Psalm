@@ -108,6 +108,8 @@ interface LibraryTabsProps {
   onClearBackground?: () => void;
   onSetMediaAsBackground?: (media: MediaAsset) => void;
   onPlayVideoNow?: (media: MediaAsset) => void;
+  /** Show a media asset in Preview without putting it on air */
+  onPreviewMedia?: (media: MediaAsset) => void;
   /** Set video as background for ALL slides of the currently active playlist item */
   onSetVideoBackgroundForItem?: (media: MediaAsset) => void;
   /** Set video as the persistent global background behind the entire service */
@@ -157,6 +159,7 @@ export const LibraryTabs: React.FC<LibraryTabsProps> = ({
   onClearBackground,
   onSetMediaAsBackground,
   onPlayVideoNow,
+  onPreviewMedia,
   onSetVideoBackgroundForItem,
   onSetGlobalVideoBackground,
   onSelectTheme,
@@ -1767,21 +1770,28 @@ export const LibraryTabs: React.FC<LibraryTabsProps> = ({
         {/* MEDIA */}
         <TabsContent value="media" className="flex-1 space-y-3 overflow-y-auto p-3">
           {(() => {
-            const visibleMedia = media.filter(m => {
+            const shelfMedia = media.filter(m =>
+              mediaSubMode === 'backgrounds'
+                ? m.category === 'Backgrounds'
+                : m.category !== 'Backgrounds' && m.category !== 'Logos' && m.type !== 'logo'
+            );
+            const visibleMedia = shelfMedia.filter(m => {
               const matchesCat =
                 mediaCategory === 'All'
                   ? true
                   : mediaCategory === 'Videos'
                   ? m.type === 'video'
-                  : m.type !== 'video';
+                  : mediaCategory === 'Images'
+                  ? m.type !== 'video'
+                  : m.category === mediaCategory;
               const matchesSearch =
                 !mediaSearch.trim() ||
                 m.name.toLowerCase().includes(mediaSearch.trim().toLowerCase());
               return matchesCat && matchesSearch;
             });
 
-            const videoCount = media.filter(m => m.type === 'video').length;
-            const imageCount = media.filter(m => m.type !== 'video').length;
+            const videoCount = shelfMedia.filter(m => m.type === 'video').length;
+            const imageCount = shelfMedia.filter(m => m.type !== 'video').length;
 
             return (
               <>
@@ -1854,15 +1864,15 @@ export const LibraryTabs: React.FC<LibraryTabsProps> = ({
                         : 'text-muted-foreground hover:text-foreground'
                     )}
                   >
-                    Clips
+                    Media
                   </button>
                 </div>
 
                 <div className="inline-flex h-7 w-full items-center gap-0.5 rounded-md border border-border bg-background/60 p-0.5">
                   {[
-                    { id: 'All', label: `All ${media.length}` },
+                    { id: 'All', label: `All ${shelfMedia.length}` },
                     { id: 'Videos', label: `Videos ${videoCount}` },
-                    { id: 'Backgrounds', label: `Images ${imageCount}` }
+                    { id: 'Images', label: `Images ${imageCount}` }
                   ].map(cat => (
                     <button
                       key={cat.id}
@@ -1917,13 +1927,12 @@ export const LibraryTabs: React.FC<LibraryTabsProps> = ({
                       ))}
                     </div>
                     <p className="text-2xs leading-relaxed text-muted-foreground">
-                      Click a tile to apply it behind the live slide. To show the media on its own,
-                      use ⋯ → Present now.
+                      Click a tile to apply it behind the live slide. Use ⋯ → Present now to show it on its own.
                     </p>
                   </div>
                 ) : (
                   <p className="text-2xs leading-relaxed text-muted-foreground">
-                    Click a clip to present it fullscreen with audio. The broadcast transport deck opens below.
+                    Click a media item to load it into Preview, then double-click it (or use Present) to put it on air.
                   </p>
                 )}
 
@@ -1981,11 +1990,16 @@ export const LibraryTabs: React.FC<LibraryTabsProps> = ({
                         >
                           <button
                             type="button"
-                            onClick={mediaSubMode === 'backgrounds' ? applyBackground : presentMedia}
+                            onClick={
+                              mediaSubMode === 'backgrounds'
+                                ? applyBackground
+                                : () => onPreviewMedia?.(item)
+                            }
+                            onDoubleClick={mediaSubMode === 'foreground' ? presentMedia : undefined}
                             title={
                               mediaSubMode === 'backgrounds'
                                 ? `Set ${item.name} as the background`
-                                : `Present ${item.name} fullscreen`
+                                : `Preview ${item.name} — double-click to present`
                             }
                             className="relative block aspect-video w-full overflow-hidden rounded-sm border border-border bg-background"
                           >
@@ -2068,20 +2082,19 @@ export const LibraryTabs: React.FC<LibraryTabsProps> = ({
                                 className="w-48"
                                 onClick={(event) => event.stopPropagation()}
                               >
-                                {mediaSubMode === 'backgrounds' ? (
-                                  <>
-                                    <DropdownMenuItem onSelect={applyBackground}>
-                                      Apply as background
-                                    </DropdownMenuItem>
-                                    <DropdownMenuItem onSelect={presentMedia}>
-                                      Present now
-                                    </DropdownMenuItem>
-                                  </>
-                                ) : (
-                                  <DropdownMenuItem onSelect={presentMedia}>
-                                    Present now
+                                {mediaSubMode === 'backgrounds' && (
+                                  <DropdownMenuItem onSelect={applyBackground}>
+                                    Apply as background
                                   </DropdownMenuItem>
                                 )}
+                                {onPreviewMedia && (
+                                  <DropdownMenuItem onSelect={() => onPreviewMedia(item)}>
+                                    Preview
+                                  </DropdownMenuItem>
+                                )}
+                                <DropdownMenuItem onSelect={presentMedia}>
+                                  Present now
+                                </DropdownMenuItem>
                                 <DropdownMenuItem onSelect={() => onAddMediaToPlaylist(item)}>
                                   Add to service
                                 </DropdownMenuItem>
