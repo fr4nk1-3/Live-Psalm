@@ -9,15 +9,11 @@ import { acquireMjpegStream, resolveDirectMjpegUrls } from './mjpegStreams';
 import { useSceneLibrary } from './store';
 import { setSceneAudioTracks } from './sceneAudio';
 import { loadAssetUrls, resolveSource } from './assetUrls';
-import { audioMonitor } from '../services/audioMonitor';
 
 interface SceneCanvasProps {
   scene: SceneDocument;
   slide: Slide | null;
   theme: Theme;
-  globalVideoBgUrl?: string | null;
-  itemVideoBgUrl?: string | null;
-  countdownSeconds?: number;
   className?: string;
   onCanvasReady?: (canvas: HTMLCanvasElement | null) => void;
   /** Preview surfaces can run without requesting capture access. */
@@ -33,7 +29,6 @@ interface SceneCanvasProps {
 interface WebviewImage {
   toDataURL: () => string;
   toJPEG?: (quality: number) => Uint8Array;
-  resize?: (options: { width?: number; height?: number }) => WebviewImage;
 }
 
 interface WebviewElement extends HTMLElement {
@@ -47,9 +42,6 @@ export const SceneCanvas: React.FC<SceneCanvasProps> = ({
   scene,
   slide,
   theme,
-  globalVideoBgUrl = null,
-  itemVideoBgUrl = null,
-  countdownSeconds = 0,
   className,
   onCanvasReady,
   enableCamera = true,
@@ -59,7 +51,6 @@ export const SceneCanvas: React.FC<SceneCanvasProps> = ({
 }) => {
   const canvasRef = React.useRef<HTMLCanvasElement>(null);
   const videosRef = React.useRef<Record<string, HTMLVideoElement>>({});
-  const bgVideosRef = React.useRef<Record<string, HTMLVideoElement>>({});
   const mediaRef = React.useRef<Record<string, HTMLVideoElement>>({});
   const browsersRef = React.useRef<Record<string, HTMLImageElement | ImageBitmap>>({});
   const streamsRef = React.useRef<Record<string, MediaStream>>({});
@@ -90,39 +81,32 @@ export const SceneCanvas: React.FC<SceneCanvasProps> = ({
   const canvasWidth = scene.canvas.width;
   const canvasHeight = scene.canvas.height;
 
-  const captureElements = React.useMemo(
+  const sourceElements = React.useMemo(
     () =>
       scene.elements.filter(
         element =>
           element.type === 'camera' ||
           element.type === 'videoDevice' ||
           element.type === 'display' ||
-          element.type === 'window'
+          element.type === 'window' ||
+          element.type === 'media'
       ),
     [scene]
   );
 
-  // Keyed by device/source rather than element.id so switching between camera scenes does not tear down the video element
-  const captureKey = Array.from(
-    new Set(
-      captureElements.map(element => {
-        if (element.type === 'camera' || element.type === 'videoDevice') {
-          return `${element.type}:${element.deviceId || 'default'}`;
-        }
-        if (element.type === 'display' || element.type === 'window') {
-          return `${element.type}:${element.id}:${element.sourceId}`;
-        }
-        return `${element.type}:${element.id}`;
-      })
-    )
-  ).join('|');
-
-  const mediaElements = React.useMemo(
-    () => scene.elements.filter(element => element.type === 'media'),
-    [scene]
-  );
-  const mediaKey = mediaElements
-    .map(element => (element.type === 'media' ? `media:${element.id}:${element.src}:${element.assetId || ''}` : ''))
+  const sourceKey = sourceElements
+    .map(element => {
+      if (element.type === 'camera' || element.type === 'videoDevice') {
+        return `${element.type}:${element.id}:${element.deviceId}`;
+      }
+      if (element.type === 'display' || element.type === 'window') {
+        return `${element.type}:${element.id}:${element.sourceId}`;
+      }
+      if (element.type === 'media') {
+        return `media:${element.id}:${element.src}`;
+      }
+      return `${element.type}:${element.id}`;
+    })
     .join('|');
 
   const browserElements = React.useMemo(
@@ -148,101 +132,55 @@ export const SceneCanvas: React.FC<SceneCanvasProps> = ({
     return () => onCanvasReady?.(null);
   }, [onCanvasReady]);
 
-  // Cameras and desktop capture devices (independent of media library assets so camera never restarts on asset load).
+  // Cameras, capture devices and media files.
   React.useEffect(() => {
     if (!enableCamera) return;
     let cancelled = false;
-    const acquiredKeys: string[] = [];
-    const mountedVideos: HTMLVideoElement[] = [];
 
     const videoFor = (stream: MediaStream) => {
       const video = document.createElement('video');
       video.playsInline = true;
       video.muted = true;
       video.autoplay = true;
-      video.style.cssText =
-        'position:absolute;left:0;top:0;width:2px;height:2px;opacity:0.01;pointer-events:none;z-index:-1;';
-      if (hostRef.current) {
-        hostRef.current.appendChild(video);
-        mountedVideos.push(video);
-      }
       video.srcObject = stream;
-      const tryPlay = () => {
-        if (video.paused) void video.play().catch(() => {});
-      };
-      video.onloadedmetadata = tryPlay;
-      video.oncanplay = tryPlay;
-      tryPlay();
+      void video.play().catch(() => {});
       return video;
     };
 
-    const openCameraOrVideoDevice = async (deviceId?: string) => {
-      if (deviceId) {
-        try {
-          return await navigator.mediaDevices.getUserMedia({
-            video: { deviceId: { exact: deviceId } },
-            audio: false
-          });
-        } catch {
-          /* fall back to system default camera if stored deviceId is no longer valid */
-        }
-      }
-      return navigator.mediaDevices.getUserMedia({
-        video: true,
-        audio: false
-      });
-    };
-
     const start = async () => {
-      for (const element of captureElements) {
+      for (const element of sourceElements) {
         if (cancelled) return;
         try {
           if (element.type === 'camera') {
-            const devKey = element.deviceId || 'default';
-            const key = `camera:${devKey}`;
-            if (!streamsRef.current[key]) {
-              const stream = await acquireStream(key, () => openCameraOrVideoDevice(element.deviceId));
-              if (cancelled) {
-                releaseStream(key);
-                continue;
-              }
-              acquiredKeys.push(key);
-              streamsRef.current[key] = stream;
-              const vid = videoFor(stream);
-              videosRef.current[key] = vid;
-              videosRef.current[devKey] = vid;
-              videosRef.current[element.id] = vid;
-            } else {
-              const vid = videosRef.current[key];
-              if (vid) {
-                videosRef.current[devKey] = vid;
-                videosRef.current[element.id] = vid;
-                if (vid.paused) void vid.play().catch(() => {});
-              }
+            const key = `camera:${element.deviceId || 'default'}`;
+            if (streamsRef.current[key]) continue;
+            const stream = await acquireStream(key, () =>
+              navigator.mediaDevices.getUserMedia({
+                video: element.deviceId ? { deviceId: { exact: element.deviceId } } : true,
+                audio: false
+              })
+            );
+            if (cancelled) {
+              releaseStream(key);
+              continue;
             }
+            streamsRef.current[key] = stream;
+            videosRef.current[key] = videoFor(stream);
           } else if (element.type === 'videoDevice') {
-            const devKey = element.deviceId || 'default';
-            const key = `video:${devKey}`;
-            if (!streamsRef.current[key]) {
-              const stream = await acquireStream(key, () => openCameraOrVideoDevice(element.deviceId));
-              if (cancelled) {
-                releaseStream(key);
-                continue;
-              }
-              acquiredKeys.push(key);
-              streamsRef.current[key] = stream;
-              const vid = videoFor(stream);
-              mediaRef.current[element.id] = vid;
-              videosRef.current[devKey] = vid;
-              videosRef.current[key] = vid;
-            } else {
-              const vid = videosRef.current[key];
-              if (vid) {
-                mediaRef.current[element.id] = vid;
-                videosRef.current[devKey] = vid;
-                if (vid.paused) void vid.play().catch(() => {});
-              }
+            const key = `video:${element.deviceId || 'default'}`;
+            if (streamsRef.current[element.id]) continue;
+            const stream = await acquireStream(key, () =>
+              navigator.mediaDevices.getUserMedia({
+                video: element.deviceId ? { deviceId: { exact: element.deviceId } } : true,
+                audio: false
+              })
+            );
+            if (cancelled) {
+              releaseStream(key);
+              continue;
             }
+            streamsRef.current[element.id] = stream;
+            mediaRef.current[element.id] = videoFor(stream);
           } else if (element.type === 'display' || element.type === 'window') {
             if (!element.sourceId || streamsRef.current[element.id]) continue;
             const key = `desktop:${element.sourceId}`;
@@ -251,9 +189,19 @@ export const SceneCanvas: React.FC<SceneCanvasProps> = ({
               releaseStream(key);
               continue;
             }
-            acquiredKeys.push(key);
             streamsRef.current[element.id] = stream;
             mediaRef.current[element.id] = videoFor(stream);
+          } else if (element.type === 'media') {
+            const resolved = resolveSource(element.src, element.assetId, assets);
+            if (!resolved || mediaRef.current[element.id]) continue;
+            const video = document.createElement('video');
+            video.src = resolved;
+            video.loop = element.loop;
+            video.muted = element.muted;
+            video.playsInline = true;
+            video.preload = 'auto';
+            void video.play().catch(() => {});
+            mediaRef.current[element.id] = video;
           }
           setSourceError(null);
         } catch (error) {
@@ -266,46 +214,21 @@ export const SceneCanvas: React.FC<SceneCanvasProps> = ({
 
     return () => {
       cancelled = true;
-      acquiredKeys.forEach(key => releaseStream(key));
-      mountedVideos.forEach(video => {
+      Object.keys(streamsRef.current).forEach(key => releaseStream(key));
+      Object.values(mediaRef.current).forEach(video => {
         video.pause();
         video.srcObject = null;
-        video.remove();
+        video.removeAttribute('src');
       });
       streamsRef.current = {};
+      mediaRef.current = {};
       videosRef.current = {};
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [captureKey, enableCamera]);
-
-  // Media file elements
-  React.useEffect(() => {
-    const createdVideos: HTMLVideoElement[] = [];
-    for (const element of mediaElements) {
-      if (element.type !== 'media') continue;
-      const resolved = resolveSource(element.src, element.assetId, assets);
-      if (!resolved) continue;
-      const video = document.createElement('video');
-      video.src = resolved;
-      video.loop = element.loop;
-      video.muted = element.muted;
-      video.playsInline = true;
-      video.preload = 'auto';
-      void video.play().catch(() => {});
-      mediaRef.current[element.id] = video;
-      createdVideos.push(video);
-    }
-    return () => {
-      createdVideos.forEach(video => {
-        video.pause();
-        video.removeAttribute('src');
-      });
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mediaKey, assets]);
+  }, [sourceKey, enableCamera, assets]);
 
 
-  // Scene audio inputs contribute tracks to the stream and feed the Broadcast audio meter.
+  // Scene audio inputs contribute tracks to the stream.
   React.useEffect(() => {
     if (!enableAudio) return;
     let cancelled = false;
@@ -315,15 +238,10 @@ export const SceneCanvas: React.FC<SceneCanvasProps> = ({
       for (const element of audioElements) {
         if (element.type !== 'audioInput') continue;
         try {
-          let stream: MediaStream;
-          try {
-            stream = await navigator.mediaDevices.getUserMedia({
-              audio: element.deviceId ? { deviceId: { exact: element.deviceId } } : true,
-              video: false
-            });
-          } catch {
-            stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
-          }
+          const stream = await navigator.mediaDevices.getUserMedia({
+            audio: element.deviceId ? { deviceId: { exact: element.deviceId } } : true,
+            video: false
+          });
           if (cancelled) {
             stream.getTracks().forEach(track => track.stop());
             continue;
@@ -334,10 +252,7 @@ export const SceneCanvas: React.FC<SceneCanvasProps> = ({
           setSourceError(error instanceof Error ? error.message : 'Audio input unavailable');
         }
       }
-      if (!cancelled) {
-        setSceneAudioTracks(tracks);
-        audioMonitor.setSceneStream(tracks.length > 0 ? new MediaStream(tracks) : null);
-      }
+      if (!cancelled) setSceneAudioTracks(tracks);
     };
 
     void start();
@@ -347,11 +262,10 @@ export const SceneCanvas: React.FC<SceneCanvasProps> = ({
       Object.values(audioStreamsRef.current).forEach(stream => stream.getTracks().forEach(track => track.stop()));
       audioStreamsRef.current = {};
       setSceneAudioTracks([]);
-      audioMonitor.setSceneStream(null);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [audioKey, enableAudio]);
-  // Browser sources: stream MJPEG feeds directly when possible, or capture offscreen webviews cleanly.
+  // Browser sources: stream MJPEG feeds via native C proxy when possible, or capture offscreen webviews cleanly.
   React.useEffect(() => {
     if (!enableCamera || browserElements.length === 0) return;
     const host = hostRef.current;
@@ -466,65 +380,6 @@ export const SceneCanvas: React.FC<SceneCanvasProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [browserKey, enableCamera]);
 
-  // Manage looping background / foreground slide videos for presentation elements
-  React.useEffect(() => {
-    const isVid = (url?: string | null, bgType?: Slide['backgroundType']) => {
-      if (!url) return false;
-      if (bgType === 'video') return true;
-      if (bgType === 'image') return false;
-      const lower = url.toLowerCase();
-      return (
-        lower.endsWith('.mp4') ||
-        lower.endsWith('.webm') ||
-        lower.endsWith('.mov') ||
-        lower.endsWith('.mkv') ||
-        lower.endsWith('.m4v') ||
-        lower.startsWith('data:video') ||
-        lower.startsWith('blob:')
-      );
-    };
-    const ensureVideo = (url?: string | null, bgType?: Slide['backgroundType']) => {
-      if (!url || !isVid(url, bgType) || bgVideosRef.current[url]) return;
-      const vid = document.createElement('video');
-      vid.src = url;
-      vid.loop = true;
-      vid.muted = true;
-      vid.playsInline = true;
-      vid.preload = 'auto';
-      void vid.play().catch(() => {});
-      bgVideosRef.current[url] = vid;
-    };
-    ensureVideo(slide?.backgroundUrl, slide?.backgroundType);
-    ensureVideo(itemVideoBgUrl, 'video');
-    ensureVideo(globalVideoBgUrl, 'video');
-    ensureVideo(theme.backgroundUrl);
-    const resolvedSceneBg = resolveSource(
-      scene.canvas.background.src || '',
-      scene.canvas.background.assetId,
-      assets
-    );
-    if (resolvedSceneBg) {
-      ensureVideo(
-        resolvedSceneBg,
-        scene.canvas.background.type === 'video'
-          ? 'video'
-          : scene.canvas.background.type === 'image'
-          ? 'image'
-          : undefined
-      );
-    }
-  }, [
-    slide?.backgroundUrl,
-    slide?.backgroundType,
-    itemVideoBgUrl,
-    globalVideoBgUrl,
-    theme.backgroundUrl,
-    scene.canvas.background.src,
-    scene.canvas.background.assetId,
-    scene.canvas.background.type,
-    assets
-  ]);
-
   React.useEffect(() => {
     let frame = 0;
     let running = true;
@@ -540,10 +395,6 @@ export const SceneCanvas: React.FC<SceneCanvasProps> = ({
           {
             slide,
             theme,
-            globalVideoBgUrl,
-            itemVideoBgUrl,
-            countdownSeconds,
-            bgVideos: bgVideosRef.current,
             videos: videosRef.current,
             media: mediaRef.current,
             browsers: browsersRef.current,
@@ -562,7 +413,7 @@ export const SceneCanvas: React.FC<SceneCanvasProps> = ({
       running = false;
       cancelAnimationFrame(frame);
     };
-  }, [scene, slide, theme, globalVideoBgUrl, itemVideoBgUrl, countdownSeconds, scenesById, assets]);
+  }, [scene, slide, theme, scenesById, assets]);
 
   return (
     <div className={className}>

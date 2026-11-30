@@ -224,7 +224,7 @@ export const Header: React.FC<HeaderProps> = ({
               <DropdownMenuShortcut>Q</DropdownMenuShortcut>
             </DropdownMenuItem>
             <DropdownMenuItem onSelect={onOpenSermonMode}>Sermon outline</DropdownMenuItem>
-            <DropdownMenuItem onSelect={onOpenSlideDesigner}>Slide canvas</DropdownMenuItem>
+            <DropdownMenuItem onSelect={onOpenSlideDesigner}>Slide settings</DropdownMenuItem>
             <DropdownMenuSeparator />
             <DropdownMenuLabel>Service file</DropdownMenuLabel>
             <DropdownMenuItem onSelect={() => fileInputRef.current?.click()}>Import service…</DropdownMenuItem>

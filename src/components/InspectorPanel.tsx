@@ -1,9 +1,7 @@
 import React from 'react';
 import { Theme, Slide, MediaAsset, PlaylistItem, ProjectorLayout } from '../types/presentation';
 import { StorageService } from '../services/storage';
-import { applyLayoutToScene } from '../scene/presets';
-import { listVideoDevices } from '../scene/sources';
-import { getActiveScene, sceneLibrary, useSceneLibrary } from '../scene/store';
+import { CustomFont } from '../services/fontVault';
 import { cn } from '../lib/utils';
 import { Button } from './ui/button';
 import { Input } from './ui/input';
@@ -15,10 +13,14 @@ import { Switch } from './ui/switch';
 import { Separator } from './ui/separator';
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetDescription } from './ui/sheet';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from './ui/select';
+import { SlideCanvas } from './CenterWorkspace';
 
 interface InspectorPanelProps {
   theme: Theme;
   onUpdateTheme: (updated: Partial<Theme>) => void;
+  /** Fonts uploaded by the operator and registered as @font-face */
+  customFonts?: CustomFont[];
+  onUploadFont?: (file: File) => void;
   activeSlide: Slide | null;
   activeItem?: PlaylistItem | null;
   onUpdateSlide: (updated: Partial<Slide>) => void;
@@ -34,19 +36,14 @@ interface InspectorPanelProps {
 
 const FONT_STACK = ['Inter', 'Cinzel', 'Outfit', 'Montserrat', 'Playfair Display'];
 
-const PROJECTOR_LAYOUTS: { id: ProjectorLayout; label: string }[] = [
-  { id: 'centered', label: 'Centered' },
-  { id: 'lower_third', label: 'Lower third' },
-  { id: 'top_banner', label: 'Top banner' },
-  { id: 'split_left', label: 'Left split' },
-  { id: 'split_right', label: 'Right split' },
-  { id: 'boxed_card', label: 'Boxed card' },
-  { id: 'minimal', label: 'Minimal' }
-];
+const clampInt = (value: number, min: number, max: number) =>
+  Math.min(max, Math.max(min, Math.round(value)));
 
 export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   theme,
   onUpdateTheme,
+  customFonts = [],
+  onUploadFont,
   activeSlide,
   activeItem,
   onUpdateSlide,
@@ -62,14 +59,12 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   const images = mediaList.filter(m => m.type !== 'video');
   const videos = mediaList.filter(m => m.type === 'video');
   const isScripture = activeSlide?.sectionLabel === 'Scripture';
-  const sceneState = useSceneLibrary();
-  const activeBroadcastScene = getActiveScene(sceneState);
-  const [cameraDevices, setCameraDevices] = React.useState<MediaDeviceInfo[]>([]);
-
-  React.useEffect(() => {
-    if (!open && !theme.audienceCameraEnabled) return;
-    void listVideoDevices().then(setCameraDevices).catch(() => {});
-  }, [open, theme.audienceCameraEnabled]);
+  const scopedFonts = customFonts.filter(font => !FONT_STACK.includes(font.family));
+  const mainSize = Math.min(200, Math.max(24, Math.round(theme.fontSize || 140)));
+  const topSize = Math.min(70, Math.max(8, Math.round(theme.topFontSize ?? 50)));
+  const bottomSize = Math.min(70, Math.max(8, Math.round(theme.bottomFontSize ?? 35)));
+  const showTop = theme.showTopZone !== false;
+  const showBottom = theme.showBottomZone !== false;
 
   const backgroundValue = activeSlide?.backgroundUrl || '__default__';
 
@@ -80,186 +75,35 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
           <SheetTitle>Slide settings</SheetTitle>
           <SheetDescription>
             {activeSlide
-              ? `${activeSlide.sectionLabel || 'Slide'} · ${activeItem?.title ?? 'No item selected'}`
+              ? `All slides · ${activeSlide.sectionLabel || activeSlide.title || 'Slide'}`
               : 'Select a slide to adjust its text, type and background.'}
           </SheetDescription>
         </SheetHeader>
 
         <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-4 py-4">
-          {/* Audience screen layout & Broadcast link — always accessible in Slide settings */}
-          <FieldGroup
-            title="Audience screen layout"
-            description="Choose how slides and scripture are arranged on the Audience screen, and whether Broadcast scenes follow it or use their own layout."
+          <div className="rounded-md border border-border bg-muted/40 px-2.5 py-2">
+            <p className="text-xs font-medium text-foreground">Service-wide settings</p>
+            <p className="mt-0.5 text-2xs leading-relaxed text-muted-foreground">
+              These apply to every song, reading and slide in the service. Change the theme to give a different
+              service its own look.
+            </p>
+          </div>
+
+          {/* Live designer canvas — every control below updates it immediately */}
+          <div
+            className="relative overflow-hidden rounded-md border border-border bg-black"
+            style={{ aspectRatio: '16/9', containerType: 'size' }}
+            title="Live preview of this slide"
           >
-            <Field label="Audience layout" hint="Applies to the Audience output screen and Program monitor.">
-              <div className="grid grid-cols-2 gap-1">
-                {PROJECTOR_LAYOUTS.map(layout => {
-                  const current = theme.projectorLayout || (theme.lowerThirdStyle ? 'lower_third' : 'centered');
-                  const isActive = current === layout.id;
-                  return (
-                    <button
-                      key={layout.id}
-                      type="button"
-                      onClick={() => {
-                        onUpdateTheme({
-                          projectorLayout: layout.id,
-                          lowerThirdStyle: layout.id === 'lower_third',
-                          ...(theme.linkLayoutToBroadcast ? { broadcastLayout: layout.id } : {})
-                        });
-                        if (theme.linkLayoutToBroadcast && activeBroadcastScene) {
-                          sceneLibrary.updateScene(activeBroadcastScene.id, current =>
-                            applyLayoutToScene(current, layout.id)
-                          );
-                        }
-                      }}
-                      aria-pressed={isActive}
-                      className={cn(
-                        'h-7 truncate rounded-sm border px-2 text-left text-2xs transition-colors',
-                        isActive
-                          ? 'border-border bg-accent text-accent-foreground'
-                          : 'border-transparent text-muted-foreground hover:bg-accent/50 hover:text-foreground'
-                      )}
-                    >
-                      {layout.label}
-                    </button>
-                  );
-                })}
-              </div>
-            </Field>
-
-            <div className="flex items-start justify-between gap-3 rounded-md border border-border bg-muted/25 px-2.5 py-2">
-              <div className="min-w-0">
-                <Label htmlFor="inspector-audience-camera">Show camera on Audience screen</Label>
-                <p className="mt-0.5 text-2xs leading-relaxed text-muted-foreground">
-                  Displays the live camera feed on the Audience screen paired with the active Audience layout.
-                </p>
-              </div>
-              <Switch
-                id="inspector-audience-camera"
-                checked={Boolean(theme.audienceCameraEnabled)}
-                onCheckedChange={checked =>
-                  onUpdateTheme({
-                    audienceCameraEnabled: checked
-                  })
-                }
-                aria-label="Show camera on Audience screen"
-              />
-            </div>
-
-            {theme.audienceCameraEnabled && (
-              <div className="space-y-2 rounded-md border border-border/70 bg-background/40 p-2">
-                <Field label="Audience camera device">
-                  <Select
-                    value={theme.audienceCameraDeviceId || 'default'}
-                    onValueChange={value =>
-                      onUpdateTheme({
-                        audienceCameraDeviceId: value === 'default' ? '' : value
-                      })
-                    }
-                  >
-                    <SelectTrigger className="h-7 text-2xs" aria-label="Audience camera device">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="default">System default camera</SelectItem>
-                      {cameraDevices.map(device => (
-                        <SelectItem key={device.deviceId} value={device.deviceId}>
-                          {device.label || 'Camera'}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </Field>
-                <div className="flex items-center justify-between">
-                  <Label htmlFor="inspector-audience-camera-mirror" className="text-2xs">
-                    Mirror camera
-                  </Label>
-                  <Switch
-                    id="inspector-audience-camera-mirror"
-                    checked={theme.audienceCameraMirror !== false}
-                    onCheckedChange={checked =>
-                      onUpdateTheme({
-                        audienceCameraMirror: checked
-                      })
-                    }
-                    aria-label="Mirror Audience camera"
-                  />
-                </div>
-              </div>
-            )}
-
-            <div className="flex items-start justify-between gap-3 rounded-md border border-border bg-muted/25 px-2.5 py-2">
-              <div className="min-w-0">
-                <Label htmlFor="inspector-link-broadcast-layout">Link to Broadcast</Label>
-                <p className="mt-0.5 text-2xs leading-relaxed text-muted-foreground">
-                  {theme.linkLayoutToBroadcast
-                    ? 'Broadcast scenes follow the Audience screen layout above.'
-                    : 'Broadcast scenes use their own layout independent of the Audience screen.'}
-                </p>
-              </div>
-              <Switch
-                id="inspector-link-broadcast-layout"
-                checked={Boolean(theme.linkLayoutToBroadcast)}
-                onCheckedChange={checked => {
-                  const currentAudience =
-                    theme.projectorLayout || (theme.lowerThirdStyle ? 'lower_third' : 'centered');
-                  onUpdateTheme({
-                    linkLayoutToBroadcast: checked,
-                    ...(checked ? { broadcastLayout: currentAudience } : {})
-                  });
-                  if (checked && activeBroadcastScene) {
-                    sceneLibrary.updateScene(activeBroadcastScene.id, current =>
-                      applyLayoutToScene(current, currentAudience)
-                    );
-                  }
-                }}
-                aria-label="Link Audience layout to Broadcast"
-              />
-            </div>
-
-            {!theme.linkLayoutToBroadcast && (
-              <Field
-                label="Broadcast scene layout"
-                hint={`Applies only to Broadcast scene${activeBroadcastScene ? ` “${activeBroadcastScene.name}”` : ''}, leaving the Audience screen untouched.`}
-              >
-                <div className="grid grid-cols-2 gap-1">
-                  {PROJECTOR_LAYOUTS.map(layout => {
-                    const current = activeBroadcastScene?.layoutOverride && activeBroadcastScene.layoutOverride !== 'theme'
-                      ? activeBroadcastScene.layoutOverride
-                      : (theme.broadcastLayout || 'centered');
-                    const isActive = current === layout.id;
-                    return (
-                      <button
-                        key={layout.id}
-                        type="button"
-                        onClick={() => {
-                          onUpdateTheme({
-                            broadcastLayout: layout.id
-                          });
-                          if (activeBroadcastScene) {
-                            sceneLibrary.updateScene(activeBroadcastScene.id, current =>
-                              applyLayoutToScene(current, layout.id)
-                            );
-                          }
-                        }}
-                        aria-pressed={isActive}
-                        className={cn(
-                          'h-7 truncate rounded-sm border px-2 text-left text-2xs transition-colors',
-                          isActive
-                            ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300'
-                            : 'border-transparent text-muted-foreground hover:bg-accent/50 hover:text-foreground'
-                        )}
-                      >
-                        {layout.label}
-                      </button>
-                    );
-                  })}
-                </div>
-              </Field>
-            )}
-          </FieldGroup>
-
-          <Separator />
+            <SlideCanvas
+              slide={activeSlide}
+              theme={theme}
+              label="Slide preview"
+              isLive={false}
+              itemVideoBgUrl={activeItem?.videoBackgroundUrl}
+              globalVideoBgUrl={globalVideoBgUrl}
+            />
+          </div>
 
           {/* Content */}
           <FieldGroup title="Content">
@@ -279,10 +123,36 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               <Textarea
                 value={activeSlide.content}
                 onChange={e => onUpdateSlide({ content: e.target.value })}
-                placeholder="Slide text"
+                placeholder="Main text"
                 className="h-32"
                 aria-label="Slide text"
               />
+            )}
+
+            {activeSlide && (
+              <>
+                <Field label="Top line" hint="Shown in the top band, above the main text.">
+                  <Input
+                    value={activeSlide.title || ''}
+                    onChange={e => onUpdateSlide({ title: e.target.value })}
+                    placeholder={activeSlide.sectionLabel || 'Section or song title'}
+                    aria-label="Top band text"
+                  />
+                </Field>
+
+                <Field label="Bottom line" hint="Shown in the bottom band, below the main text.">
+                  <Input
+                    value={activeSlide.subtitle || ''}
+                    onChange={e => onUpdateSlide({ subtitle: e.target.value })}
+                    placeholder={
+                      activeSlide.bibleMeta
+                        ? `${activeSlide.bibleMeta.book} ${activeSlide.bibleMeta.chapter}:${activeSlide.bibleMeta.verse}`
+                        : 'Reference or translation'
+                    }
+                    aria-label="Bottom band text"
+                  />
+                </Field>
+              </>
             )}
           </FieldGroup>
 
@@ -290,9 +160,62 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             <>
               <Separator />
 
+              {/* Sections — VideoPsalm-style top / main / bottom bands */}
+              <FieldGroup
+                title="Sections"
+                description="Top and bottom sit at the screen edges; the main band keeps almost the whole frame."
+              >
+                <ZoneSizeRow
+                  label="Top"
+                  value={topSize}
+                  min={8}
+                  max={70}
+                  enabled={showTop}
+                  onToggle={value => onUpdateTheme({ showTopZone: value })}
+                  onChange={value => onUpdateTheme({ topFontSize: value })}
+                />
+                <ZoneSizeRow
+                  label="Main"
+                  value={mainSize}
+                  min={24}
+                  max={200}
+                  onChange={value => onUpdateTheme({ fontSize: value })}
+                />
+                <ZoneSizeRow
+                  label="Bottom"
+                  value={bottomSize}
+                  min={8}
+                  max={70}
+                  enabled={showBottom}
+                  onToggle={value => onUpdateTheme({ showBottomZone: value })}
+                  onChange={value => onUpdateTheme({ bottomFontSize: value })}
+                />
+              </FieldGroup>
+
+              <Separator />
+
               {/* Type */}
               <FieldGroup title="Type">
-                <Field label="Font">
+                <Field
+                  label="Font"
+                  action={
+                    onUploadFont && (
+                      <label className="cursor-pointer text-2xs font-medium text-muted-foreground underline-offset-2 hover:text-foreground hover:underline">
+                        Upload
+                        <input
+                          type="file"
+                          accept=".ttf,.otf,.woff,.woff2,font/*"
+                          className="hidden"
+                          onChange={e => {
+                            const file = e.target.files?.[0];
+                            if (file) onUploadFont(file);
+                            e.target.value = '';
+                          }}
+                        />
+                      </label>
+                    )
+                  }
+                >
                   <Select value={theme.fontFamily} onValueChange={value => onUpdateTheme({ fontFamily: value })}>
                     <SelectTrigger aria-label="Font family">
                       <SelectValue />
@@ -303,63 +226,57 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                           <span style={{ fontFamily: font }}>{font}</span>
                         </SelectItem>
                       ))}
+                      {scopedFonts.length > 0 && (
+                        <>
+                          <GroupLabel>Uploaded</GroupLabel>
+                          {scopedFonts.map(font => (
+                            <SelectItem key={font.id} value={font.family}>
+                              <span style={{ fontFamily: font.family }}>{font.family}</span>
+                            </SelectItem>
+                          ))}
+                        </>
+                      )}
                     </SelectContent>
                   </Select>
                 </Field>
 
-                <Field
-                  label="Audience Font Size"
-                  action={
-                    <span className="tabular text-2xs text-muted-foreground">
-                      {Math.max(100, theme.fontSize)} px (min 100)
-                    </span>
-                  }
-                >
-                  <div className="flex items-center gap-1.5">
-                    <Button
-                      type="button"
-                      size="icon-xs"
-                      variant="outline"
-                      onClick={() => onUpdateTheme({ fontSize: Math.max(100, (theme.fontSize || 100) - 8) })}
-                      title="Decrease font size"
-                      aria-label="Decrease font size"
+                <div className="grid grid-cols-2 gap-2">
+                  <Field label="Weight">
+                    <Select
+                      value={theme.fontWeight}
+                      onValueChange={value => onUpdateTheme({ fontWeight: value })}
                     >
-                      -
-                    </Button>
-                    <Slider
-                      value={[Math.max(100, theme.fontSize)]}
-                      min={100}
-                      max={260}
-                      step={2}
-                      onValueChange={([value]) => onUpdateTheme({ fontSize: Math.max(100, value) })}
-                      aria-label="Font size"
-                    />
-                    <Button
-                      type="button"
-                      size="icon-xs"
-                      variant="outline"
-                      onClick={() => onUpdateTheme({ fontSize: Math.min(260, Math.max(100, theme.fontSize || 100) + 8) })}
-                      title="Increase font size"
-                      aria-label="Increase font size"
+                      <SelectTrigger aria-label="Font weight">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="400">Regular</SelectItem>
+                        <SelectItem value="600">Semibold</SelectItem>
+                        <SelectItem value="700">Bold</SelectItem>
+                        <SelectItem value="800">Extrabold</SelectItem>
+                        <SelectItem value="900">Black</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </Field>
+
+                  <Field label="Case">
+                    <Select
+                      value={theme.textTransform || 'none'}
+                      onValueChange={value =>
+                        onUpdateTheme({ textTransform: value as Theme['textTransform'] })
+                      }
                     >
-                      +
-                    </Button>
-                    <Input
-                      type="number"
-                      min={100}
-                      max={300}
-                      value={Math.max(100, theme.fontSize)}
-                      onChange={e => {
-                        const value = parseInt(e.target.value, 10);
-                        if (!Number.isNaN(value)) {
-                          onUpdateTheme({ fontSize: Math.max(100, Math.min(300, value)) });
-                        }
-                      }}
-                      className="tabular h-7 w-14 shrink-0 px-1 text-center text-xs"
-                      aria-label="Font size in pixels"
-                    />
-                  </div>
-                </Field>
+                      <SelectTrigger aria-label="Text case">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="none">As typed</SelectItem>
+                        <SelectItem value="uppercase">UPPERCASE</SelectItem>
+                        <SelectItem value="capitalize">Capitalise</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </Field>
+                </div>
 
                 <Field label="Alignment">
                   <div className="grid grid-cols-3 gap-1 rounded-md border border-border bg-background/60 p-0.5">
@@ -412,7 +329,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                       label="Text colour"
                     />
                   </Field>
-                  <Field label="Accent colour">
+                  <Field label="Accent colour" hint="Used by the top band pill.">
                     <ColorField
                       value={theme.accentColor}
                       onChange={value => onUpdateTheme({ accentColor: value })}
@@ -449,7 +366,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                       <SelectItem value="__default__">Theme default</SelectItem>
                       {images.length > 0 && (
                         <>
-                          <SelectGroupLabel>Images</SelectGroupLabel>
+                          <GroupLabel>Images</GroupLabel>
                           {images.map(asset => (
                             <SelectItem key={asset.id} value={asset.url}>
                               {asset.id === 'media-logo-main' || asset.type === 'logo'
@@ -461,7 +378,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                       )}
                       {videos.length > 0 && (
                         <>
-                          <SelectGroupLabel>Motion loops</SelectGroupLabel>
+                          <GroupLabel>Motion loops</GroupLabel>
                           {videos.map(asset => (
                             <SelectItem key={asset.id} value={asset.url}>
                               {asset.name}
@@ -527,8 +444,68 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   );
 };
 
-function ColorField({
+/** One VideoPsalm-style band: label, visibility toggle and its own size cap. */
+function ZoneSizeRow({
+  label,
   value,
+  min,
+  max,
+  enabled,
+  onToggle,
+  onChange
+}: {
+  label: string;
+  value: number;
+  min: number;
+  max: number;
+  enabled?: boolean;
+  onToggle?: (enabled: boolean) => void;
+  onChange: (value: number) => void;
+}) {
+  return (
+    <div className="rounded-md border border-border bg-muted/25 px-2.5 py-2">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-xs font-medium text-foreground">{label}</span>
+        <div className="flex items-center gap-2">
+          <span className="tabular text-2xs text-muted-foreground">
+            {value} px · max {max}
+          </span>
+          {onToggle && (
+            <Switch
+              checked={enabled !== false}
+              onCheckedChange={next => onToggle(next)}
+              aria-label={`${label} band`}
+            />
+          )}
+        </div>
+      </div>
+      <div className={cn('mt-1.5 flex items-center gap-2', enabled === false && 'opacity-50')}>
+        <Slider
+          value={[value]}
+          min={min}
+          max={max}
+          step={1}
+          onValueChange={([next]) => onChange(next)}
+          aria-label={`${label} size`}
+        />
+        <Input
+          type="number"
+          min={min}
+          max={max}
+          value={value}
+          onChange={e => {
+            const next = parseInt(e.target.value, 10);
+            if (!Number.isNaN(next)) onChange(clampInt(next, min, max));
+          }}
+          className="tabular h-7 w-16 shrink-0 px-1 text-center text-xs"
+          aria-label={`${label} size in pixels`}
+        />
+      </div>
+    </div>
+  );
+}
+
+function ColorField({ value,
   onChange,
   label
 }: {
@@ -557,7 +534,6 @@ function GroupLabel({ children }: { children: React.ReactNode }) {
     <div className="px-2 py-1.5 text-2xs font-medium uppercase tracking-[0.06em] text-muted-foreground">{children}</div>
   );
 }
-const SelectGroupLabel = GroupLabel;
 
 function LayerRow({ label, detail, onClear }: { label: string; detail: string; onClear?: () => void }) {
   return (

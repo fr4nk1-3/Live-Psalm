@@ -18,6 +18,7 @@ import { BroadcastService } from './services/broadcast';
 import { ImporterService } from './services/importer';
 import { MediaVaultService } from './services/mediaVault';
 import { applyUiTheme } from './utils/uiTheme';
+import { FontVaultService, CustomFont } from './services/fontVault';
 
 import { Header } from './components/Header';
 import { PlaylistPanel } from './components/PlaylistPanel';
@@ -29,7 +30,6 @@ import { BottomControlBar } from './components/BottomControlBar';
 import { GlobalSearchModal } from './components/GlobalSearchModal';
 import { QuickPresentationModal } from './components/QuickPresentationModal';
 import { SermonModeModal } from './components/SermonModeModal';
-import { SlideDesignerModal } from './components/SlideDesignerModal';
 import { SettingsModal } from './components/SettingsModal';
 import { StreamingModal } from './components/StreamingModal';
 import { MediaPlayerBar } from './components/MediaPlayerBar';
@@ -329,7 +329,6 @@ export const App: React.FC = () => {
   const [isSearchOpen, setIsSearchOpen] = useState(false);
   const [isQuickModeOpen, setIsQuickModeOpen] = useState(false);
   const [isSermonModeOpen, setIsSermonModeOpen] = useState(false);
-  const [isDesignerOpen, setIsDesignerOpen] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isStreamingOpen, setIsStreamingOpen] = useState(false);
   const [isBroadcastOpen, setIsBroadcastOpen] = useState(false);
@@ -337,6 +336,51 @@ export const App: React.FC = () => {
 
   const activeItem = playlist.find(i => i.id === activeItemId) || null;
   const activeTheme = themes.find(t => t.id === activeThemeId) || themes[0];
+
+  /** Operator-uploaded fonts, kept in IndexedDB and registered as @font-face */
+  const [customFonts, setCustomFonts] = useState<CustomFont[]>([]);
+
+  useEffect(() => {
+    let cancelled = false;
+    FontVaultService.loadAll().then(fonts => {
+      if (cancelled) return;
+      setCustomFonts(fonts);
+      FontVaultService.register(fonts);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  /**
+   * Slide settings are service-wide: every control edits the active theme, so
+   * one change applies to every song and reading in the service.
+   */
+  const handleUpdateTheme = (updated: Partial<Theme>) => {
+    setThemes(prev => prev.map(t => (t.id === activeTheme.id ? { ...t, ...updated } : t)));
+  };
+
+  const handleUploadFont = async (file: File) => {
+    const font = await FontVaultService.saveFont(file);
+    const next = [...customFonts.filter(f => f.family !== font.family), font];
+    setCustomFonts(next);
+    FontVaultService.register(next);
+    handleUpdateTheme({ fontFamily: font.family });
+  };
+
+  /**
+   * Selecting a media asset shows it in Preview only - the live output stays
+   * untouched until the operator presents it.
+   */
+  const [previewMediaAsset, setPreviewMediaAsset] = useState<MediaAsset | null>(null);
+  const handlePreviewMedia = (mediaAsset: MediaAsset) => {
+    setMedia(prev => (prev.find(m => m.id === mediaAsset.id) ? prev : [mediaAsset, ...prev]));
+    setPreviewMediaAsset(mediaAsset);
+  };
+
+  useEffect(() => {
+    setPreviewMediaAsset(null);
+  }, [previewSlide]);
 
   /** The window subtitle reflects the first section heading in the service. */
   const serviceTitle = (() => {
@@ -574,6 +618,7 @@ export const App: React.FC = () => {
   useEffect(() => {
     BroadcastService.postMessage({
       type: 'THEME_CHANGE',
+      // Slide settings are service-wide, so every output renders the same theme.
       theme: activeTheme
     });
   }, [activeTheme]);
@@ -1320,7 +1365,6 @@ export const App: React.FC = () => {
         isSearchOpen ||
         isQuickModeOpen ||
         isSermonModeOpen ||
-        isDesignerOpen ||
         isSettingsOpen ||
         isBroadcastOpen ||
         isInspectorOpen
@@ -1391,7 +1435,6 @@ export const App: React.FC = () => {
     isSearchOpen,
     isQuickModeOpen,
     isSermonModeOpen,
-    isDesignerOpen,
     isSettingsOpen,
     isBroadcastOpen,
     isInspectorOpen
@@ -1513,6 +1556,20 @@ export const App: React.FC = () => {
     setActiveItemId(null);
     setPreviewSlide(null);
     setSpeakerNotes('');
+  };
+
+  /** Delete the service outright: items, preview, notes and whatever is on air. */
+  const handleDeleteService = () => {
+    setPlaylist([]);
+    setActiveItemId(null);
+    setPreviewSlide(null);
+    setPreviewMediaAsset(null);
+    setLiveSlide(null);
+    setLiveItemId(null);
+    setSpeakerNotes('');
+    try {
+      localStorage.removeItem('live_psalms_live_slide_v1');
+    } catch (e) {}
   };
 
   const handleRemoveItem = (id: string) => {
@@ -2091,6 +2148,8 @@ export const App: React.FC = () => {
   const handleSetMediaAsBackground = (mediaAsset: MediaAsset, specificSlide?: Slide) => {
     // Save to catalog
     setMedia(prev => (prev.find(m => m.id === mediaAsset.id) ? prev : [mediaAsset, ...prev]));
+    // A background change should show the slide again, not the media preview.
+    setPreviewMediaAsset(null);
 
     const isVideo = mediaAsset.type === 'video';
     const bgUpdate = {
@@ -2127,6 +2186,7 @@ export const App: React.FC = () => {
    */
   const handleSetVideoBackgroundForItem = (mediaAsset: MediaAsset) => {
     setMedia(prev => (prev.find(m => m.id === mediaAsset.id) ? prev : [mediaAsset, ...prev]));
+    setPreviewMediaAsset(null);
     if (activeItem?.type === 'bible') {
       propagateBibleBackground({
         backgroundUrl: mediaAsset.url,
@@ -2162,6 +2222,7 @@ export const App: React.FC = () => {
   /** Workflow 4 — Set a video or still image as the persistent global background behind the entire service */
   const handleSetGlobalVideoBackground = (mediaAsset: MediaAsset) => {
     setMedia(prev => (prev.find(m => m.id === mediaAsset.id) ? prev : [mediaAsset, ...prev]));
+    setPreviewMediaAsset(null);
     if (mediaAsset.type === 'video') {
       setGlobalVideoBgUrl(mediaAsset.url);
     } else {
@@ -2358,7 +2419,7 @@ export const App: React.FC = () => {
         isStageActive={isStageActive}
         isLedActive={isLedActive}
         isSaved={isSaved}
-        onOpenSlideDesigner={() => setIsDesignerOpen(true)}
+        onOpenSlideDesigner={() => setIsInspectorOpen(true)}
       />
 
       {/* Main Studio Body Workspace Layout */}
@@ -2391,6 +2452,7 @@ export const App: React.FC = () => {
           onDeleteMediaAsset={handleDeleteMediaAsset}
           onSetMediaAsBackground={(m) => handleSetMediaAsBackground(m)}
           onPlayVideoNow={handlePlayVideoNow}
+          onPreviewMedia={handlePreviewMedia}
           onSetVideoBackgroundForItem={handleSetVideoBackgroundForItem}
           onSetGlobalVideoBackground={handleSetGlobalVideoBackground}
           activeBackgroundUrl={globalVideoBgUrl || itemVideoBgUrl || previewSlide?.backgroundUrl || null}
@@ -2402,6 +2464,10 @@ export const App: React.FC = () => {
             setLiveSlide(processed);
             setLiveItemId(activeItemId);
             recordLastViewedSlide(activeItemId, processed, activeItem?.title);
+          }}
+          onPreviewSlide={(slide) => {
+            const processed = slide?.sectionLabel === 'Scripture' ? applyBibleBgToSlides([slide])[0] : slide;
+            setPreviewSlide(processed);
           }}
           activeLowerThirdText={activeLowerThirdText}
           onClearLowerThirdAnnouncement={handleClearLowerThirdAnnouncement}
@@ -2417,6 +2483,9 @@ export const App: React.FC = () => {
           previewSlide={previewSlide}
           liveSlide={liveSlide}
           activeTheme={activeTheme}
+          previewMedia={previewMediaAsset}
+          onPresentPreviewMedia={asset => handlePlayVideoNow(asset)}
+          onClearPreviewMedia={() => setPreviewMediaAsset(null)}
           audienceViewMode={audienceViewMode}
           quickPinnedItems={quickPinnedItems}
           lastViewedSlideMap={lastViewedSlideMap}
@@ -2489,6 +2558,7 @@ export const App: React.FC = () => {
           onDuplicateItem={handleDuplicateItem}
           onRenameItem={handleRenameItem}
           onClearPlaylist={handleClearPlaylist}
+          onDeleteService={handleDeleteService}
           onMoveItem={handleMoveItem}
           onLoadTemplate={handleLoadTemplate}
           liveItemId={liveItemId}
@@ -2500,7 +2570,7 @@ export const App: React.FC = () => {
           onClose={() => setIsInspectorOpen(false)}
           theme={activeTheme}
           onUpdateTheme={(updated) => {
-            setThemes(prev => prev.map(t => t.id === activeTheme.id ? { ...t, ...updated } : t));
+            handleUpdateTheme(updated);
             if (updated.projectorLayout) {
               const currentSettings = StorageService.getSettings();
               if (currentSettings.defaultProjectorLayout !== updated.projectorLayout) {
@@ -2508,6 +2578,8 @@ export const App: React.FC = () => {
               }
             }
           }}
+          customFonts={customFonts}
+          onUploadFont={handleUploadFont}
           activeSlide={previewSlide}
           activeItem={activeItem}
           onUpdateSlide={(updated) => {
@@ -2665,41 +2737,6 @@ export const App: React.FC = () => {
         }}
       />
 
-      <SlideDesignerModal
-        isOpen={isDesignerOpen}
-        onClose={() => setIsDesignerOpen(false)}
-        activeSlide={previewSlide}
-        activeTheme={activeTheme}
-        media={media}
-        onSaveSlide={(updated, options) => {
-          if (!previewSlide || !activeItem) return;
-          const isBibleSlide = previewSlide.sectionLabel === 'Scripture' || activeItem.type === 'bible';
-          if (isBibleSlide && updated.backgroundUrl !== previewSlide.backgroundUrl) {
-            propagateBibleBackground({
-              backgroundUrl: updated.backgroundUrl,
-              backgroundType: updated.backgroundType
-            });
-          }
-          const updatedSlides = activeItem.slides.map(s => {
-            if (s.id === previewSlide.id) return updated;
-            if (options?.applyBgToItem) {
-              return {
-                ...s,
-                backgroundUrl: updated.backgroundUrl,
-                backgroundType: updated.backgroundType,
-                backgroundColor: updated.backgroundColor
-              };
-            }
-            return s;
-          });
-          setPlaylist(prev => prev.map(i => i.id === activeItem.id ? { ...i, slides: updatedSlides } : i));
-          setPreviewSlide(updated);
-          if (options?.goLive || liveSlide?.id === previewSlide.id) {
-            setLiveSlide(updated);
-            setLiveItemId(activeItem.id);
-          }
-        }}
-      />
 
       <SettingsModal
         isOpen={isSettingsOpen}

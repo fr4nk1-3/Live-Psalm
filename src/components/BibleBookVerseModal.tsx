@@ -35,6 +35,8 @@ interface BibleBookVerseModalProps {
   onSelectStartVerse: (verse: number) => void;
   endVerse: number;
   onSelectEndVerse: (verse: number) => void;
+  /** Called when a chapter is clicked: add the whole chapter and close. */
+  onAddChapter?: (book: string, chapter: number) => void;
 }
 
 const OLD_TESTAMENT_BOOKS = [
@@ -52,6 +54,46 @@ const NEW_TESTAMENT_BOOKS = [
   '2 Thessalonians', '1 Timothy', '2 Timothy', 'Titus', 'Philemon', 'Hebrews', 'James',
   '1 Peter', '2 Peter', '1 John', '2 John', '3 John', 'Jude', 'Revelation'
 ];
+
+const BOOK_GROUPS: { books: string[]; className: string }[] = [
+  {
+    books: ['Genesis', 'Exodus', 'Leviticus', 'Numbers', 'Deuteronomy'],
+    className: 'bg-amber-500/25 text-amber-100 hover:bg-amber-500/40'
+  },
+  {
+    books: ['Joshua', 'Judges', 'Ruth', '1 Samuel', '2 Samuel', '1 Kings', '2 Kings', '1 Chronicles', '2 Chronicles', 'Ezra', 'Nehemiah', 'Esther'],
+    className: 'bg-orange-500/25 text-orange-100 hover:bg-orange-500/40'
+  },
+  {
+    books: ['Job', 'Psalms', 'Proverbs', 'Ecclesiastes', 'Song of Solomon'],
+    className: 'bg-rose-500/25 text-rose-100 hover:bg-rose-500/40'
+  },
+  {
+    books: ['Isaiah', 'Jeremiah', 'Lamentations', 'Ezekiel', 'Daniel'],
+    className: 'bg-fuchsia-500/25 text-fuchsia-100 hover:bg-fuchsia-500/40'
+  },
+  {
+    books: ['Hosea', 'Joel', 'Amos', 'Obadiah', 'Jonah', 'Micah', 'Nahum', 'Habakkuk', 'Zephaniah', 'Haggai', 'Zechariah', 'Malachi'],
+    className: 'bg-purple-500/25 text-purple-100 hover:bg-purple-500/40'
+  },
+  {
+    books: ['Matthew', 'Mark', 'Luke', 'John'],
+    className: 'bg-emerald-500/25 text-emerald-100 hover:bg-emerald-500/40'
+  },
+  { books: ['Acts'], className: 'bg-teal-500/30 text-teal-100 hover:bg-teal-500/45' },
+  {
+    books: ['Romans', '1 Corinthians', '2 Corinthians', 'Galatians', 'Ephesians', 'Philippians', 'Colossians', '1 Thessalonians', '2 Thessalonians', '1 Timothy', '2 Timothy', 'Titus', 'Philemon'],
+    className: 'bg-sky-500/25 text-sky-100 hover:bg-sky-500/40'
+  },
+  {
+    books: ['Hebrews', 'James', '1 Peter', '2 Peter', '1 John', '2 John', '3 John', 'Jude'],
+    className: 'bg-indigo-500/25 text-indigo-100 hover:bg-indigo-500/40'
+  },
+  { books: ['Revelation'], className: 'bg-lime-600/30 text-lime-100 hover:bg-lime-600/45' }
+];
+
+const bookGroupClass = (book: string): string =>
+  BOOK_GROUPS.find(group => group.books.includes(book))?.className || 'bg-muted text-foreground';
 
 const CHAPTER_COUNTS: Record<string, number> = {
   Genesis: 50, Exodus: 40, Leviticus: 27, Numbers: 36, Deuteronomy: 34, Joshua: 24, Judges: 21, Ruth: 4,
@@ -77,10 +119,10 @@ export const BibleBookVerseModal: React.FC<BibleBookVerseModalProps> = ({
   startVerse,
   onSelectStartVerse,
   endVerse,
-  onSelectEndVerse
+  onSelectEndVerse,
+  onAddChapter
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
-  const [testamentFilter, setTestamentFilter] = useState<'ALL' | 'OT' | 'NT'>('ALL');
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -97,34 +139,11 @@ export const BibleBookVerseModal: React.FC<BibleBookVerseModalProps> = ({
   const totalChapters = CHAPTER_COUNTS[selectedBook] || 50;
   const chaptersList = Array.from({ length: totalChapters }, (_, i) => i + 1);
 
-  const otFiltered = OLD_TESTAMENT_BOOKS.filter(b => b.toLowerCase().includes(searchQuery.toLowerCase()));
-  const ntFiltered = NEW_TESTAMENT_BOOKS.filter(b => b.toLowerCase().includes(searchQuery.toLowerCase()));
+  const visibleBooks = [...OLD_TESTAMENT_BOOKS, ...NEW_TESTAMENT_BOOKS].filter(book =>
+    book.toLowerCase().includes(searchQuery.trim().toLowerCase())
+  );
 
   const passageLabel = `${selectedBook} ${selectedChapter}${entireChapter ? '' : `:${startVerse}–${endVerse}`}`;
-
-  const renderBookRow = (book: string) => {
-    const isSelected = selectedBook === book;
-    return (
-      <button
-        key={book}
-        type="button"
-        onClick={() => {
-          onSelectBook(book);
-          onSelectChapter(1);
-        }}
-        aria-pressed={isSelected}
-        className={cn(
-          'flex h-7 w-full items-center justify-between gap-1 rounded-sm px-2 text-left text-xs transition-colors',
-          isSelected
-            ? 'bg-accent text-accent-foreground'
-            : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground'
-        )}
-      >
-        <span className="truncate">{book}</span>
-        {isSelected && <Check className="h-3 w-3 shrink-0" />}
-      </button>
-    );
-  };
 
   return (
     <Dialog
@@ -133,15 +152,15 @@ export const BibleBookVerseModal: React.FC<BibleBookVerseModalProps> = ({
         if (!next) onClose();
       }}
     >
-      <DialogContent className="max-w-[840px]">
+      <DialogContent className="max-w-[920px]">
         <DialogHeader>
           <DialogTitle>Select passage</DialogTitle>
-          <DialogDescription>Choose a book, chapter and verse range.</DialogDescription>
+          <DialogDescription>Pick a book, then a chapter — the whole chapter is added to the service.</DialogDescription>
         </DialogHeader>
 
-        <div className="grid min-h-0 flex-1 grid-cols-[220px_minmax(0,1fr)_200px]">
+        <div className="grid min-h-0 flex-1 grid-cols-[380px_minmax(0,1fr)_200px]">
           <div className="flex min-h-0 flex-col border-r border-border">
-            <div className="shrink-0 space-y-2 border-b border-border px-3 py-3">
+            <div className="shrink-0 border-b border-border px-3 py-2">
               <div className="relative">
                 <Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
                 <Input
@@ -164,39 +183,33 @@ export const BibleBookVerseModal: React.FC<BibleBookVerseModalProps> = ({
                   </button>
                 )}
               </div>
-
-              <Select
-                value={testamentFilter}
-                onValueChange={(value) => setTestamentFilter(value as 'ALL' | 'OT' | 'NT')}
-              >
-                <SelectTrigger className="h-7 text-xs" aria-label="Testament filter">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="ALL">All 66 books</SelectItem>
-                  <SelectItem value="OT">Old Testament (39)</SelectItem>
-                  <SelectItem value="NT">New Testament (27)</SelectItem>
-                </SelectContent>
-              </Select>
             </div>
 
-            <div className="min-h-0 flex-1 overflow-y-auto px-2 py-2">
-              {(testamentFilter === 'ALL' || testamentFilter === 'OT') && otFiltered.length > 0 && (
-                <>
-                  <p className="px-1 pb-1 pt-1 text-2xs text-muted-foreground">Old Testament</p>
-                  {otFiltered.map(renderBookRow)}
-                </>
-              )}
-
-              {(testamentFilter === 'ALL' || testamentFilter === 'NT') && ntFiltered.length > 0 && (
-                <>
-                  <p className="px-1 pb-1 pt-3 text-2xs text-muted-foreground">New Testament</p>
-                  {ntFiltered.map(renderBookRow)}
-                </>
-              )}
-
-              {otFiltered.length === 0 && ntFiltered.length === 0 && (
-                <p className="px-1 py-2 text-2xs leading-relaxed text-muted-foreground">
+            <div className="grid grid-cols-4 content-start gap-1 p-2">
+              {visibleBooks.map((book) => {
+                const isSelected = selectedBook === book;
+                return (
+                  <button
+                    key={book}
+                    type="button"
+                    onClick={() => {
+                      onSelectBook(book);
+                      onSelectChapter(1);
+                    }}
+                    aria-pressed={isSelected}
+                    title={book}
+                    className={cn(
+                      'h-6 truncate rounded-sm px-1 text-left text-[10px] font-medium leading-6 tracking-tight transition-colors',
+                      bookGroupClass(book),
+                      isSelected && 'ring-2 ring-ring'
+                    )}
+                  >
+                    {book}
+                  </button>
+                );
+              })}
+              {visibleBooks.length === 0 && (
+                <p className="col-span-4 px-1 py-2 text-2xs leading-relaxed text-muted-foreground">
                   No book matches "{searchQuery}".
                 </p>
               )}
@@ -206,7 +219,9 @@ export const BibleBookVerseModal: React.FC<BibleBookVerseModalProps> = ({
           <div className="flex min-h-0 flex-col border-r border-border">
             <div className="shrink-0 border-b border-border px-4 py-2.5">
               <p className="text-xs font-medium text-foreground">{selectedBook}</p>
-              <p className="text-2xs text-muted-foreground">{totalChapters} chapters</p>
+              <p className="text-2xs text-muted-foreground">
+                {totalChapters} chapters · click one to add it to the service
+              </p>
             </div>
 
             <div className="min-h-0 flex-1 overflow-y-auto p-3">
@@ -215,8 +230,12 @@ export const BibleBookVerseModal: React.FC<BibleBookVerseModalProps> = ({
                   <button
                     key={ch}
                     type="button"
-                    onClick={() => onSelectChapter(ch)}
+                    onClick={() => {
+                      onSelectChapter(ch);
+                      onAddChapter?.(selectedBook, ch);
+                    }}
                     aria-pressed={selectedChapter === ch}
+                    title={`Add ${selectedBook} ${ch} to the service`}
                     className={cn(
                       'tabular h-7 rounded-sm text-xs transition-colors',
                       selectedChapter === ch

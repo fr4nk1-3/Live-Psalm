@@ -108,12 +108,16 @@ interface LibraryTabsProps {
   onClearBackground?: () => void;
   onSetMediaAsBackground?: (media: MediaAsset) => void;
   onPlayVideoNow?: (media: MediaAsset) => void;
+  /** Show a media asset in Preview without putting it on air */
+  onPreviewMedia?: (media: MediaAsset) => void;
   /** Set video as background for ALL slides of the currently active playlist item */
   onSetVideoBackgroundForItem?: (media: MediaAsset) => void;
   /** Set video as the persistent global background behind the entire service */
   onSetGlobalVideoBackground?: (media: MediaAsset) => void;
   onSelectTheme: (themeId: string) => void;
   onGoLiveWithSlide: (slide: any) => void;
+  /** Load a scripture verse into Preview without taking it to air */
+  onPreviewSlide?: (slide: any) => void;
   activeLowerThirdText?: {
     id?: string;
     title?: string;
@@ -157,10 +161,12 @@ export const LibraryTabs: React.FC<LibraryTabsProps> = ({
   onClearBackground,
   onSetMediaAsBackground,
   onPlayVideoNow,
+  onPreviewMedia,
   onSetVideoBackgroundForItem,
   onSetGlobalVideoBackground,
   onSelectTheme,
   onGoLiveWithSlide,
+  onPreviewSlide,
   activeLowerThirdText = null,
   onClearLowerThirdAnnouncement,
   onTriggerLowerThirdAnnouncement,
@@ -617,6 +623,72 @@ export const LibraryTabs: React.FC<LibraryTabsProps> = ({
     handleFetchChapterPreview();
   }, [bibleBook, bibleChapter, selectedTranslation, parallelTranslation, entireChapter, startVerse, endVerse, settings.apiBibleEnabled]);
 
+  /**
+   * Add a whole chapter straight from the passage picker and close it, so a
+   * service can be built with two clicks (book, chapter).
+   */
+  const handleAddChapterFromPicker = async (book: string, chapter: number) => {
+    setIsBookModalOpen(false);
+    setBibleBook(book);
+    setBibleChapter(chapter);
+    setEntireChapter(true);
+    setStartVerse(1);
+    setEndVerse(999);
+
+    const meta: PlaylistItem['bibleMeta'] = {
+      book,
+      chapter,
+      startVerse: 1,
+      endVerse: 999,
+      translationId: selectedTranslation,
+      parallelTranslationId: parallelTranslation || undefined
+    };
+
+    try {
+      const built = await StorageService.buildBiblePassageSlidesAsync(
+        book,
+        chapter,
+        1,
+        999,
+        selectedTranslation,
+        null
+      );
+      if (built && built.slides.length > 0) {
+        onAddBibleToPlaylist(built.passage?.formattedRef || `${book} ${chapter}`, built.slides, meta);
+        return;
+      }
+
+      if (settings.apiBibleEnabled) {
+        const apiPassage = await OnlineBibleApiService.fetchPassage(
+          selectedTranslation,
+          book,
+          chapter,
+          1,
+          999
+        );
+        if (apiPassage?.verses?.length) {
+          const slides: Slide[] = apiPassage.verses.map((v: any) => ({
+            id: `slide-bv-${apiPassage.book}-${apiPassage.chapter}-${v.number}`,
+            title: `${apiPassage.book} ${apiPassage.chapter}:${v.number}`,
+            content: v.text,
+            subtitle: `${apiPassage.book} ${apiPassage.chapter}:${v.number} (${apiPassage.translation})`,
+            sectionLabel: 'Scripture' as const,
+            bibleMeta: {
+              book: apiPassage.book,
+              chapter: apiPassage.chapter,
+              verse: v.number,
+              translationId: selectedTranslation,
+              parallelTranslationId: parallelTranslation || undefined
+            }
+          }));
+          onAddBibleToPlaylist(`${apiPassage.book} ${apiPassage.chapter}`, slides, meta);
+        }
+      }
+    } catch (e) {
+      console.error('Could not add the chapter from the passage picker:', e);
+    }
+  };
+
   const currentBibleMeta: PlaylistItem['bibleMeta'] = {
     book: chapterPassage?.book || bibleBook,
     chapter: chapterPassage?.chapter || bibleChapter,
@@ -931,7 +1003,17 @@ export const LibraryTabs: React.FC<LibraryTabsProps> = ({
                     return (
                       <div
                         key={idx}
-                        className="group flex items-start gap-2 px-1 py-1.5 transition-colors hover:bg-accent/60"
+                        role="button"
+                        tabIndex={0}
+                        title={`Preview ${res.formattedRef}`}
+                        onClick={() => onPreviewSlide?.(resultSlide)}
+                        onKeyDown={event => {
+                          if (event.key === 'Enter' || event.key === ' ') {
+                            event.preventDefault();
+                            onPreviewSlide?.(resultSlide);
+                          }
+                        }}
+                        className="group flex cursor-pointer items-start gap-2 px-1 py-1.5 transition-colors hover:bg-accent/60"
                       >
                         <div className="min-w-0 flex-1">
                           <div className="truncate text-xs font-medium">{res.formattedRef}</div>
@@ -942,7 +1024,10 @@ export const LibraryTabs: React.FC<LibraryTabsProps> = ({
                             size="xs"
                             variant="ghost"
                             className="h-6 px-1.5"
-                            onClick={() => onGoLiveWithSlide(resultSlide)}
+                            onClick={event => {
+                              event.stopPropagation();
+                              onGoLiveWithSlide(resultSlide);
+                            }}
                           >
                             Take live
                           </Button>
@@ -1767,21 +1852,28 @@ export const LibraryTabs: React.FC<LibraryTabsProps> = ({
         {/* MEDIA */}
         <TabsContent value="media" className="flex-1 space-y-3 overflow-y-auto p-3">
           {(() => {
-            const visibleMedia = media.filter(m => {
+            const shelfMedia = media.filter(m =>
+              mediaSubMode === 'backgrounds'
+                ? m.category === 'Backgrounds'
+                : m.category !== 'Backgrounds' && m.category !== 'Logos' && m.type !== 'logo'
+            );
+            const visibleMedia = shelfMedia.filter(m => {
               const matchesCat =
                 mediaCategory === 'All'
                   ? true
                   : mediaCategory === 'Videos'
                   ? m.type === 'video'
-                  : m.type !== 'video';
+                  : mediaCategory === 'Images'
+                  ? m.type !== 'video'
+                  : m.category === mediaCategory;
               const matchesSearch =
                 !mediaSearch.trim() ||
                 m.name.toLowerCase().includes(mediaSearch.trim().toLowerCase());
               return matchesCat && matchesSearch;
             });
 
-            const videoCount = media.filter(m => m.type === 'video').length;
-            const imageCount = media.filter(m => m.type !== 'video').length;
+            const videoCount = shelfMedia.filter(m => m.type === 'video').length;
+            const imageCount = shelfMedia.filter(m => m.type !== 'video').length;
 
             return (
               <>
@@ -1854,15 +1946,15 @@ export const LibraryTabs: React.FC<LibraryTabsProps> = ({
                         : 'text-muted-foreground hover:text-foreground'
                     )}
                   >
-                    Clips
+                    Media
                   </button>
                 </div>
 
                 <div className="inline-flex h-7 w-full items-center gap-0.5 rounded-md border border-border bg-background/60 p-0.5">
                   {[
-                    { id: 'All', label: `All ${media.length}` },
+                    { id: 'All', label: `All ${shelfMedia.length}` },
                     { id: 'Videos', label: `Videos ${videoCount}` },
-                    { id: 'Backgrounds', label: `Images ${imageCount}` }
+                    { id: 'Images', label: `Images ${imageCount}` }
                   ].map(cat => (
                     <button
                       key={cat.id}
@@ -1917,13 +2009,12 @@ export const LibraryTabs: React.FC<LibraryTabsProps> = ({
                       ))}
                     </div>
                     <p className="text-2xs leading-relaxed text-muted-foreground">
-                      Click a tile to apply it behind the live slide. To show the media on its own,
-                      use ⋯ → Present now.
+                      Click a tile to apply it behind the live slide. Use ⋯ → Present now to show it on its own.
                     </p>
                   </div>
                 ) : (
                   <p className="text-2xs leading-relaxed text-muted-foreground">
-                    Click a clip to present it fullscreen with audio. The broadcast transport deck opens below.
+                    Click a media item to load it into Preview, then double-click it (or use Present) to put it on air.
                   </p>
                 )}
 
@@ -1981,11 +2072,16 @@ export const LibraryTabs: React.FC<LibraryTabsProps> = ({
                         >
                           <button
                             type="button"
-                            onClick={mediaSubMode === 'backgrounds' ? applyBackground : presentMedia}
+                            onClick={
+                              mediaSubMode === 'backgrounds'
+                                ? applyBackground
+                                : () => onPreviewMedia?.(item)
+                            }
+                            onDoubleClick={mediaSubMode === 'foreground' ? presentMedia : undefined}
                             title={
                               mediaSubMode === 'backgrounds'
                                 ? `Set ${item.name} as the background`
-                                : `Present ${item.name} fullscreen`
+                                : `Preview ${item.name} — double-click to present`
                             }
                             className="relative block aspect-video w-full overflow-hidden rounded-sm border border-border bg-background"
                           >
@@ -2075,18 +2171,9 @@ export const LibraryTabs: React.FC<LibraryTabsProps> = ({
                                 className="w-48"
                                 onClick={(event) => event.stopPropagation()}
                               >
-                                {mediaSubMode === 'backgrounds' ? (
-                                  <>
-                                    <DropdownMenuItem onSelect={applyBackground}>
-                                      Apply as background
-                                    </DropdownMenuItem>
-                                    <DropdownMenuItem onSelect={presentMedia}>
-                                      Present now
-                                    </DropdownMenuItem>
-                                  </>
-                                ) : (
-                                  <DropdownMenuItem onSelect={presentMedia}>
-                                    Present now
+                                {mediaSubMode === 'backgrounds' && (
+                                  <DropdownMenuItem onSelect={applyBackground}>
+                                    Apply as background
                                   </DropdownMenuItem>
                                 )}
                                 {isVideo && onSetGlobalVideoBackground && (
@@ -2094,6 +2181,14 @@ export const LibraryTabs: React.FC<LibraryTabsProps> = ({
                                     Set as Live Video BG
                                   </DropdownMenuItem>
                                 )}
+                                {onPreviewMedia && (
+                                  <DropdownMenuItem onSelect={() => onPreviewMedia(item)}>
+                                    Preview
+                                  </DropdownMenuItem>
+                                )}
+                                <DropdownMenuItem onSelect={presentMedia}>
+                                  Present now
+                                </DropdownMenuItem>
                                 <DropdownMenuItem onSelect={() => onAddMediaToPlaylist(item)}>
                                   Add to service
                                 </DropdownMenuItem>
@@ -2355,6 +2450,7 @@ export const LibraryTabs: React.FC<LibraryTabsProps> = ({
         onSelectStartVerse={(v) => setStartVerse(v)}
         endVerse={endVerse}
         onSelectEndVerse={(v) => setEndVerse(v)}
+        onAddChapter={handleAddChapterFromPicker}
       />
 
       {/* User-Friendly Song Creation & Editing Modal */}

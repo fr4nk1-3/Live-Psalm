@@ -51,11 +51,11 @@ export class MediaVaultService {
     const isVideo = file.type.startsWith('video/') || /\.(mp4|webm|mov|mkv|m4v)$/i.test(file.name);
     const id = `vault-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
     const cleanName = file.name.replace(/\.[^/.]+$/, '');
-    const category: MediaAsset['category'] = isVideo
-      ? usageMode === 'background'
-        ? 'Backgrounds'
-        : 'Videos'
-      : 'Backgrounds';
+    // Upload intent decides the shelf: images and loops dropped on the
+    // Backgrounds tab live in Backgrounds, everything added as a playable clip
+    // stays out of it so the two sections never mix.
+    const category: MediaAsset['category'] =
+      usageMode === 'background' ? 'Backgrounds' : isVideo ? 'Videos' : 'Images';
 
     // 1. Try uploading directly to local disk via /api/media/upload so all output windows & OBS can stream it via HTTP Range
     try {

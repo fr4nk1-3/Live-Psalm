@@ -27,6 +27,8 @@ interface PlaylistPanelProps {
   onDuplicateItem: (id: string) => void;
   onRenameItem?: (id: string, newTitle: string) => void;
   onClearPlaylist?: () => void;
+  /** Remove the whole service: items, live slide, preview and notes */
+  onDeleteService?: () => void;
   onMoveItem: (fromIndex: number, toIndex: number) => void;
   onLoadTemplate: (templateName: string) => void;
   liveItemId: string | null;
@@ -84,6 +86,7 @@ export const PlaylistPanel: React.FC<PlaylistPanelProps> = ({
   onDuplicateItem,
   onRenameItem,
   onClearPlaylist,
+  onDeleteService,
   onMoveItem,
   onLoadTemplate,
   liveItemId,
@@ -144,6 +147,14 @@ export const PlaylistPanel: React.FC<PlaylistPanelProps> = ({
     if (e.key === 'Enter' && currentIndex >= 0) {
       e.preventDefault();
       onSelectItem(playlist[currentIndex]);
+      return;
+    }
+    if ((e.key === 'Delete' || e.key === 'Backspace') && currentIndex >= 0) {
+      e.preventDefault();
+      const item = playlist[currentIndex];
+      if (window.confirm(`Remove “${item.title}” from the service?`)) {
+        onRemoveItem(item.id);
+      }
     }
   };
 
@@ -224,17 +235,35 @@ export const PlaylistPanel: React.FC<PlaylistPanelProps> = ({
                   {template}
                 </DropdownMenuItem>
               ))}
-              {onClearPlaylist && playlist.length > 0 && (
+              {playlist.length > 0 && (
                 <>
                   <DropdownMenuSeparator />
-                  <DropdownMenuItem
-                    className="text-destructive focus:bg-destructive/10 focus:text-destructive"
-                    onSelect={() => {
-                      if (window.confirm('Remove every item from this service?')) onClearPlaylist();
-                    }}
-                  >
-                    Clear service
-                  </DropdownMenuItem>
+                  {onClearPlaylist && (
+                    <DropdownMenuItem
+                      className="text-destructive focus:bg-destructive/10 focus:text-destructive"
+                      onSelect={() => {
+                        if (window.confirm('Remove every item from this service?')) onClearPlaylist();
+                      }}
+                    >
+                      Clear service items
+                    </DropdownMenuItem>
+                  )}
+                  {onDeleteService && (
+                    <DropdownMenuItem
+                      className="text-destructive focus:bg-destructive/10 focus:text-destructive"
+                      onSelect={() => {
+                        if (
+                          window.confirm(
+                            'Delete this service? Songs, scripture and media in the order of service will be removed, and the screens will be cleared.'
+                          )
+                        ) {
+                          onDeleteService();
+                        }
+                      }}
+                    >
+                      Delete service
+                    </DropdownMenuItem>
+                  )}
                 </>
               )}
             </DropdownMenuContent>
@@ -500,7 +529,7 @@ function ItemMenu({
           type="button"
           aria-label={`Options for ${item.title}`}
           onClick={e => e.stopPropagation()}
-          className="flex h-6 w-5 items-center justify-center rounded-sm text-muted-foreground opacity-0 transition-opacity hover:bg-background/70 hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100 data-[state=open]:opacity-100"
+          className="flex h-6 w-5 items-center justify-center rounded-sm text-muted-foreground opacity-40 transition-opacity hover:bg-background/70 hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100 data-[state=open]:opacity-100"
         >
           <MoreHorizontal className="h-3.5 w-3.5" />
         </button>

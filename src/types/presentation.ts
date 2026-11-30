@@ -150,6 +150,7 @@ export interface Theme {
   id: string;
   name: string;
   fontFamily: string;
+  /** Main (centre) lyric/verse size in 1920×1080 design pixels. Max 200. */
   fontSize: number; // in px or rem equivalent
   fontWeight: string;
   textColor: string;
@@ -176,6 +177,17 @@ export interface Theme {
   backgroundUrl?: string;
   textTransform?: 'none' | 'uppercase' | 'capitalize';
   letterSpacing?: string;
+  /** Legacy single-block anchor; the three bands now drive vertical layout. */
+  textPlacement?: 'top' | 'center' | 'bottom';
+  /**
+   * VideoPsalm-style slide zones. The top and bottom bands hug the screen
+   * edges and stay small (max 70 design px) so the main band keeps almost the
+   * whole frame for long lines.
+   */
+  topFontSize?: number; // max 70
+  bottomFontSize?: number; // max 70
+  showTopZone?: boolean;
+  showBottomZone?: boolean;
 }
 
 export interface MediaAsset {
@@ -184,7 +196,7 @@ export interface MediaAsset {
   type: 'image' | 'video' | 'audio' | 'pdf' | 'logo';
   url: string;
   duration?: number;
-  category: 'Worship' | 'Backgrounds' | 'Sermons' | 'Announcements' | 'Videos' | 'Logos' | 'Audio';
+  category: 'Worship' | 'Backgrounds' | 'Sermons' | 'Announcements' | 'Videos' | 'Images' | 'Logos' | 'Audio';
   thumbnailUrl?: string;
   favorite?: boolean;
   tags?: string[];

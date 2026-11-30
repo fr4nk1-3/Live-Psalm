@@ -3,7 +3,6 @@ import { cn } from '../lib/utils';
 import { Button } from '../components/ui/button';
 import {
   DropdownMenu,
-  DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuLabel,
@@ -12,11 +11,11 @@ import {
 } from '../components/ui/dropdown-menu';
 import { Input } from '../components/ui/input';
 import { sceneThumbnail } from './render';
-import { applyLayoutToScene, cameraLayoutScenes, defaultScenes, layoutScenes, SCENE_LAYOUT_OPTIONS } from './presets';
+import { defaultScenes } from './presets';
 import { getActiveScene, sceneLibrary, useSceneLibrary } from './store';
-import { SceneBackground, SceneDocument } from './types';
+import { SceneDocument } from './types';
 import { SceneEditor } from './SceneEditor';
-import type { MediaAsset, ProjectorLayout, Slide, Theme } from '../types/presentation';
+import type { MediaAsset, Slide, Theme } from '../types/presentation';
 
 interface ScenePanelProps {
   className?: string;
@@ -25,22 +24,13 @@ interface ScenePanelProps {
   mediaList?: MediaAsset[];
   /** Switches the preview monitor to scene mode. */
   onPreviewScene?: () => void;
-  /** Updates the active Theme (e.g. broadcastLayout, linkLayoutToBroadcast, projectorLayout). */
-  onUpdateTheme?: (updated: Partial<Theme>) => void;
 }
 
 /**
  * Scene library as a grid. Click a card to prepare it on the preview monitor;
  * send it to programme with the Take button, a double click, or the row menu.
  */
-export const ScenePanel: React.FC<ScenePanelProps> = ({
-  className,
-  slide,
-  theme,
-  mediaList = [],
-  onPreviewScene,
-  onUpdateTheme
-}) => {
+export const ScenePanel: React.FC<ScenePanelProps> = ({ className, slide, theme, mediaList = [], onPreviewScene }) => {
   const library = useSceneLibrary();
   const [renamingId, setRenamingId] = React.useState<string | null>(null);
   const [draftName, setDraftName] = React.useState('');
@@ -48,9 +38,6 @@ export const ScenePanel: React.FC<ScenePanelProps> = ({
   const [editingId, setEditingId] = React.useState<string | null>(null);
   const activeScene = getActiveScene(library);
   const previewScene = library.scenes.find(scene => scene.id === library.previewSceneId) || library.scenes[0];
-  const isLinked = Boolean(theme.linkLayoutToBroadcast);
-  const audienceLayout: ProjectorLayout =
-    theme.projectorLayout || (theme.lowerThirdStyle ? 'lower_third' : 'centered');
 
   const beginRename = (scene: SceneDocument) => {
     setRenamingId(scene.id);
@@ -63,39 +50,6 @@ export const ScenePanel: React.FC<ScenePanelProps> = ({
   };
 
   const takePreview = () => sceneLibrary.setActiveScene(library.previewSceneId);
-
-  const applyLayout = (scene: SceneDocument | undefined, layout: ProjectorLayout) => {
-    if (!scene) return;
-    sceneLibrary.updateScene(scene.id, current => applyLayoutToScene(current, layout));
-    if (onUpdateTheme) {
-      if (isLinked) {
-        onUpdateTheme({
-          projectorLayout: layout,
-          lowerThirdStyle: layout === 'lower_third',
-          broadcastLayout: layout
-        });
-      } else {
-        onUpdateTheme({ broadcastLayout: layout });
-      }
-    }
-  };
-
-  const applyBackgroundToScene = (scene: SceneDocument | undefined, background: SceneBackground) => {
-    if (!scene) return;
-    sceneLibrary.updateScene(scene.id, current => ({
-      ...current,
-      updatedAt: Date.now(),
-      canvas: {
-        ...current.canvas,
-        background
-      }
-    }));
-  };
-
-  const backgroundAssets = React.useMemo(
-    () => mediaList.filter(asset => asset.type === 'image' || asset.type === 'video'),
-    [mediaList]
-  );
 
   return (
     <div className={cn('flex min-h-0 flex-col gap-2', className)}>
@@ -111,189 +65,27 @@ export const ScenePanel: React.FC<ScenePanelProps> = ({
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button size="xs" variant="ghost">
-                Layout
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-60">
-              <DropdownMenuLabel>
-                Apply layout to {activeScene ? `“${activeScene.name}”` : 'scene'}
-              </DropdownMenuLabel>
-              {SCENE_LAYOUT_OPTIONS.map(opt => (
-                <DropdownMenuItem
-                  key={opt.id}
-                  onSelect={() => applyLayout(activeScene || previewScene, opt.id)}
-                >
-                  {opt.label}
-                  {activeScene?.layoutOverride === opt.id && (
-                    <span className="ml-auto text-2xs text-emerald-400">Active</span>
-                  )}
-                </DropdownMenuItem>
-              ))}
-              {onUpdateTheme && (
-                <>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuCheckboxItem
-                    checked={isLinked}
-                    onSelect={() => {
-                      const nextLinked = !isLinked;
-                      onUpdateTheme({
-                        linkLayoutToBroadcast: nextLinked,
-                        ...(nextLinked ? { broadcastLayout: audienceLayout } : {})
-                      });
-                      if (nextLinked && activeScene) {
-                        sceneLibrary.updateScene(activeScene.id, current =>
-                          applyLayoutToScene(current, audienceLayout)
-                        );
-                      }
-                    }}
-                  >
-                    Link to Audience layout
-                  </DropdownMenuCheckboxItem>
-                </>
-              )}
-            </DropdownMenuContent>
-          </DropdownMenu>
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button size="xs" variant="ghost">
-                Background
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-64 max-h-80 overflow-y-auto">
-              <DropdownMenuLabel>
-                Background for {(activeScene || previewScene) ? `“${(activeScene || previewScene).name}”` : 'scene'}
-              </DropdownMenuLabel>
-              <DropdownMenuItem
-                onSelect={() =>
-                  applyBackgroundToScene(activeScene || previewScene, {
-                    type: 'live',
-                    from: '#0f172a',
-                    to: '#020617',
-                    angle: 145,
-                    followLiveBackground: true
-                  })
-                }
-              >
-                Follow live slide background
-                {((activeScene || previewScene)?.canvas.background.type === 'live' ||
-                  (activeScene || previewScene)?.canvas.background.followLiveBackground) &&
-                  !(activeScene || previewScene)?.canvas.background.src &&
-                  !(activeScene || previewScene)?.canvas.background.assetId && (
-                    <span className="ml-auto text-2xs text-emerald-400">Active</span>
-                  )}
-              </DropdownMenuItem>
-              <DropdownMenuItem
-                onSelect={() =>
-                  applyBackgroundToScene(activeScene || previewScene, {
-                    type: 'gradient',
-                    from: '#111827',
-                    to: '#020617',
-                    angle: 160,
-                    followLiveBackground: false
-                  })
-                }
-              >
-                Dark stage gradient
-              </DropdownMenuItem>
-              <DropdownMenuItem
-                onSelect={() =>
-                  applyBackgroundToScene(activeScene || previewScene, {
-                    type: 'solid',
-                    color: '#050508',
-                    followLiveBackground: false
-                  })
-                }
-              >
-                Solid black stage
-              </DropdownMenuItem>
-              {backgroundAssets.length > 0 && (
-                <>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuLabel>Media library backgrounds</DropdownMenuLabel>
-                  {backgroundAssets.map(asset => (
-                    <DropdownMenuItem
-                      key={asset.id}
-                      onSelect={() =>
-                        applyBackgroundToScene(activeScene || previewScene, {
-                          type: asset.type === 'video' ? 'video' : 'image',
-                          src: asset.url,
-                          assetId: asset.id,
-                          from: '#0f172a',
-                          to: '#020617',
-                          followLiveBackground: false
-                        })
-                      }
-                    >
-                      <span className="truncate">{asset.name}</span>
-                      <span className="ml-auto pl-2 text-2xs uppercase text-muted-foreground">{asset.type}</span>
-                    </DropdownMenuItem>
-                  ))}
-                </>
-              )}
-            </DropdownMenuContent>
-          </DropdownMenu>
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button size="xs" variant="ghost">
                 Add scene
               </Button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-64 max-h-80 overflow-y-auto">
-              <DropdownMenuLabel>Camera + Layout scenes</DropdownMenuLabel>
-              {cameraLayoutScenes().map(({ id, label, scene: preset }) => (
-                <DropdownMenuItem
-                  key={`cam-${id}`}
-                  onSelect={() =>
-                    sceneLibrary.addScene({
-                      ...preset,
-                      id: `scene-${Math.random().toString(36).slice(2, 10)}`,
-                      name: label,
-                      createdAt: Date.now(),
-                      updatedAt: Date.now()
-                    })
-                  }
-                >
-                  {label}
-                </DropdownMenuItem>
-              ))}
-              <DropdownMenuSeparator />
-              <DropdownMenuLabel>Slide layouts</DropdownMenuLabel>
-              {layoutScenes().map(({ id, label, scene: preset }) => (
-                <DropdownMenuItem
-                  key={id}
-                  onSelect={() =>
-                    sceneLibrary.addScene({
-                      ...preset,
-                      id: `scene-${Math.random().toString(36).slice(2, 10)}`,
-                      name: `${label} layout`,
-                      createdAt: Date.now(),
-                      updatedAt: Date.now()
-                    })
-                  }
-                >
-                  {label}
-                </DropdownMenuItem>
-              ))}
-              <DropdownMenuSeparator />
+            <DropdownMenuContent align="end" className="w-64">
               <DropdownMenuLabel>Start from</DropdownMenuLabel>
-              {defaultScenes()
-                .filter(preset => !preset.name.startsWith('Camera + '))
-                .map(preset => (
-                  <DropdownMenuItem
-                    key={preset.name}
-                    onSelect={() =>
-                      sceneLibrary.addScene({
-                        ...preset,
-                        id: `scene-${Math.random().toString(36).slice(2, 10)}`,
-                        name: preset.name,
-                        createdAt: Date.now(),
-                        updatedAt: Date.now()
-                      })
-                    }
-                  >
-                    {preset.name}
-                  </DropdownMenuItem>
-                ))}
+              {defaultScenes().map(preset => (
+                <DropdownMenuItem
+                  key={preset.name}
+                  onSelect={() =>
+                    sceneLibrary.addScene({
+                      ...preset,
+                      id: `scene-${Math.random().toString(36).slice(2, 10)}`,
+                      name: preset.name,
+                      createdAt: Date.now(),
+                      updatedAt: Date.now()
+                    })
+                  }
+                >
+                  {preset.name}
+                </DropdownMenuItem>
+              ))}
               <DropdownMenuSeparator />
               <DropdownMenuItem
                 onSelect={() =>
@@ -327,27 +119,7 @@ export const ScenePanel: React.FC<ScenePanelProps> = ({
                 draggable
                 onDragStart={() => setDragId(scene.id)}
                 onDragOver={event => event.preventDefault()}
-                onDrop={event => {
-                  const mediaRaw = event.dataTransfer?.getData('application/livepsalms-media');
-                  if (mediaRaw) {
-                    event.preventDefault();
-                    try {
-                      const asset = JSON.parse(mediaRaw) as MediaAsset;
-                      if (asset && asset.url) {
-                        applyBackgroundToScene(scene, {
-                          type: asset.type === 'video' ? 'video' : 'image',
-                          src: asset.url,
-                          assetId: asset.id,
-                          from: '#0f172a',
-                          to: '#020617',
-                          followLiveBackground: false
-                        });
-                      }
-                    } catch {
-                      /* ignore invalid drop */
-                    }
-                    return;
-                  }
+                onDrop={() => {
                   if (!dragId || dragId === scene.id) return;
                   const from = library.scenes.findIndex(item => item.id === dragId);
                   const to = library.scenes.findIndex(item => item.id === scene.id);
@@ -419,68 +191,10 @@ export const ScenePanel: React.FC<ScenePanelProps> = ({
                         …
                       </button>
                     </DropdownMenuTrigger>
-                    <DropdownMenuContent align="end" className="w-52 max-h-80 overflow-y-auto" onClick={event => event.stopPropagation()}>
+                    <DropdownMenuContent align="end" className="w-48" onClick={event => event.stopPropagation()}>
                       <DropdownMenuItem onSelect={() => sceneLibrary.setActiveScene(scene.id)}>Take to programme</DropdownMenuItem>
                       <DropdownMenuItem onSelect={() => sceneLibrary.setPreviewScene(scene.id)}>Preview</DropdownMenuItem>
                       <DropdownMenuItem onSelect={() => setEditingId(scene.id)}>Edit in editor</DropdownMenuItem>
-                      <DropdownMenuSeparator />
-                      <DropdownMenuLabel>Apply slide layout</DropdownMenuLabel>
-                      {SCENE_LAYOUT_OPTIONS.map(opt => (
-                        <DropdownMenuItem
-                          key={opt.id}
-                          onSelect={() => applyLayout(scene, opt.id)}
-                        >
-                          {opt.label}
-                          {scene.layoutOverride === opt.id && (
-                            <span className="ml-auto text-2xs text-emerald-400">Active</span>
-                          )}
-                        </DropdownMenuItem>
-                      ))}
-                      <DropdownMenuSeparator />
-                      <DropdownMenuLabel>Scene background</DropdownMenuLabel>
-                      <DropdownMenuItem
-                        onSelect={() =>
-                          applyBackgroundToScene(scene, {
-                            type: 'live',
-                            from: '#0f172a',
-                            to: '#020617',
-                            angle: 145,
-                            followLiveBackground: true
-                          })
-                        }
-                      >
-                        Follow live slide background
-                      </DropdownMenuItem>
-                      <DropdownMenuItem
-                        onSelect={() =>
-                          applyBackgroundToScene(scene, {
-                            type: 'gradient',
-                            from: '#111827',
-                            to: '#020617',
-                            angle: 160,
-                            followLiveBackground: false
-                          })
-                        }
-                      >
-                        Dark stage gradient
-                      </DropdownMenuItem>
-                      {backgroundAssets.slice(0, 6).map(asset => (
-                        <DropdownMenuItem
-                          key={asset.id}
-                          onSelect={() =>
-                            applyBackgroundToScene(scene, {
-                              type: asset.type === 'video' ? 'video' : 'image',
-                              src: asset.url,
-                              assetId: asset.id,
-                              from: '#0f172a',
-                              to: '#020617',
-                              followLiveBackground: false
-                            })
-                          }
-                        >
-                          <span className="truncate">{asset.name}</span>
-                        </DropdownMenuItem>
-                      ))}
                       <DropdownMenuSeparator />
                       <DropdownMenuItem onSelect={() => beginRename(scene)}>Rename</DropdownMenuItem>
                       <DropdownMenuItem onSelect={() => sceneLibrary.duplicateScene(scene.id)}>Duplicate</DropdownMenuItem>
