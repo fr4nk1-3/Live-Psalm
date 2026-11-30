@@ -623,6 +623,72 @@ export const LibraryTabs: React.FC<LibraryTabsProps> = ({
     handleFetchChapterPreview();
   }, [bibleBook, bibleChapter, selectedTranslation, parallelTranslation, entireChapter, startVerse, endVerse, settings.apiBibleEnabled]);
 
+  /**
+   * Add a whole chapter straight from the passage picker and close it, so a
+   * service can be built with two clicks (book, chapter).
+   */
+  const handleAddChapterFromPicker = async (book: string, chapter: number) => {
+    setIsBookModalOpen(false);
+    setBibleBook(book);
+    setBibleChapter(chapter);
+    setEntireChapter(true);
+    setStartVerse(1);
+    setEndVerse(999);
+
+    const meta: PlaylistItem['bibleMeta'] = {
+      book,
+      chapter,
+      startVerse: 1,
+      endVerse: 999,
+      translationId: selectedTranslation,
+      parallelTranslationId: parallelTranslation || undefined
+    };
+
+    try {
+      const built = await StorageService.buildBiblePassageSlidesAsync(
+        book,
+        chapter,
+        1,
+        999,
+        selectedTranslation,
+        null
+      );
+      if (built && built.slides.length > 0) {
+        onAddBibleToPlaylist(built.passage?.formattedRef || `${book} ${chapter}`, built.slides, meta);
+        return;
+      }
+
+      if (settings.apiBibleEnabled) {
+        const apiPassage = await OnlineBibleApiService.fetchPassage(
+          selectedTranslation,
+          book,
+          chapter,
+          1,
+          999
+        );
+        if (apiPassage?.verses?.length) {
+          const slides: Slide[] = apiPassage.verses.map((v: any) => ({
+            id: `slide-bv-${apiPassage.book}-${apiPassage.chapter}-${v.number}`,
+            title: `${apiPassage.book} ${apiPassage.chapter}:${v.number}`,
+            content: v.text,
+            subtitle: `${apiPassage.book} ${apiPassage.chapter}:${v.number} (${apiPassage.translation})`,
+            sectionLabel: 'Scripture' as const,
+            bibleMeta: {
+              book: apiPassage.book,
+              chapter: apiPassage.chapter,
+              verse: v.number,
+              translationId: selectedTranslation,
+              parallelTranslationId: parallelTranslation || undefined
+            }
+          }));
+          onAddBibleToPlaylist(`${apiPassage.book} ${apiPassage.chapter}`, slides, meta);
+        }
+      }
+    } catch (e) {
+      console.error('Could not add the chapter from the passage picker:', e);
+    }
+  };
+
   const currentBibleMeta: PlaylistItem['bibleMeta'] = {
     book: chapterPassage?.book || bibleBook,
     chapter: chapterPassage?.chapter || bibleChapter,
@@ -2372,6 +2438,7 @@ export const LibraryTabs: React.FC<LibraryTabsProps> = ({
         onSelectStartVerse={(v) => setStartVerse(v)}
         endVerse={endVerse}
         onSelectEndVerse={(v) => setEndVerse(v)}
+        onAddChapter={handleAddChapterFromPicker}
       />
 
       {/* User-Friendly Song Creation & Editing Modal */}
