@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Slide, Theme } from '../types/presentation';
 import { useAutoFitFontSize } from '../utils/useAutoFitFontSize';
 import { getOutputFontSize } from '../utils/fontSize';
@@ -29,25 +29,38 @@ export const SlideTextBands: React.FC<{
   const mainTextRef = useRef<HTMLDivElement>(null);
   const [frame, setFrame] = useState({ width: 0, height: 0 });
 
-  useEffect(() => {
+  // Measure with a layout effect and keep a ResizeObserver attached. The root
+  // element is always rendered (even for media slides) so the observer is never
+  // lost; otherwise the next text slide would render unscaled at 1920x1080.
+  useLayoutEffect(() => {
     const element = rootRef.current;
-    if (!element || typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(entries => {
-      const rect = entries[0]?.contentRect;
-      if (rect && rect.width > 0 && rect.height > 0) {
-        setFrame({ width: rect.width, height: rect.height });
+    if (!element) return;
+    const measure = () => {
+      const rect = element.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        setFrame(prev =>
+          Math.abs(prev.width - rect.width) < 0.5 && Math.abs(prev.height - rect.height) < 0.5
+            ? prev
+            : { width: rect.width, height: rect.height }
+        );
       }
-    });
-    observer.observe(element);
-    return () => observer.disconnect();
+    };
+    measure();
+    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null;
+    observer?.observe(element);
+    window.addEventListener('resize', measure);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener('resize', measure);
+    };
   }, []);
 
   // Fit the 16:9 design space inside the frame without stretching or cropping.
   const scale = frame.width && frame.height ? Math.min(frame.width / 1920, frame.height / 1080) : 0;
 
-  const mainZonePx = Math.min(200, Math.max(24, Math.round(theme.fontSize || 120)));
-  const topZonePx = Math.min(70, Math.max(8, Math.round(theme.topFontSize ?? 35)));
-  const bottomZonePx = Math.min(70, Math.max(8, Math.round(theme.bottomFontSize ?? 30)));
+  const mainZonePx = Math.min(200, Math.max(24, Math.round(theme.fontSize || 140)));
+  const topZonePx = Math.min(70, Math.max(8, Math.round(theme.topFontSize ?? 50)));
+  const bottomZonePx = Math.min(70, Math.max(8, Math.round(theme.bottomFontSize ?? 35)));
   const showTopZone = theme.showTopZone !== false;
   const showBottomZone = theme.showBottomZone !== false;
   const isPureMediaSlide = !!(slide && slide.backgroundUrl && !slide.content?.trim());
@@ -56,7 +69,7 @@ export const SlideTextBands: React.FC<{
     () =>
       getOutputFontSize(
         slide?.content || '',
-        ((theme.fontSize || 120) / 1920) * 100,
+        ((theme.fontSize || 140) / 1920) * 100,
         1920,
         farMode ? 'far' : 'near'
       ),
@@ -75,7 +88,13 @@ export const SlideTextBands: React.FC<{
     slide?.subtitle ||
     (slide?.bibleMeta ? `${slide.bibleMeta.book} ${slide.bibleMeta.chapter}:${slide.bibleMeta.verse}` : '');
 
-  if (isPureMediaSlide) return null;
+  if (isPureMediaSlide) {
+    // Keep the measured root in the tree so the observer stays attached; the
+    // media itself is drawn by the caller.
+    return (
+      <div ref={rootRef} className="pointer-events-none absolute inset-0 z-10 overflow-hidden" aria-hidden />
+    );
+  }
 
   return (
     <div ref={rootRef} className="pointer-events-none absolute inset-0 z-10 overflow-hidden">
@@ -85,7 +104,8 @@ export const SlideTextBands: React.FC<{
         style={{
           width: 1920,
           height: 1080,
-          transform: `translate(-50%, -50%) scale(${scale || 1})`
+          transform: `translate(-50%, -50%) scale(${scale || 0.0001})`,
+          visibility: scale ? 'visible' : 'hidden'
         }}
       >
         {slide ? (

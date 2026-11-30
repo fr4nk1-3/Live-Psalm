@@ -286,48 +286,11 @@ export const App: React.FC = () => {
   }, []);
 
   /**
-   * The look of the item in the editor: the service theme with this song's or
-   * passage's own slide settings layered on top.
-   */
-  const resolvedTheme: Theme = React.useMemo(
-    () => ({ ...activeTheme, ...(activeItem?.themeOverride || {}) }),
-    [activeTheme, activeItem?.themeOverride]
-  );
-
-  /** The outputs follow the item that is actually on air, not just the selection. */
-  const liveTheme: Theme = React.useMemo(() => {
-    const liveItem = playlist.find(i => i.id === liveItemId) || null;
-    const override = (liveItem || activeItem)?.themeOverride;
-    return override ? { ...activeTheme, ...override } : activeTheme;
-  }, [activeTheme, liveItemId, playlist, activeItem]);
-
-  /**
-   * Slide settings always edit the selected song or passage so every item keeps
-   * its own look. Items without their own slide design (media, notes, headers)
-   * fall through to the shared service theme.
+   * Slide settings are service-wide: every control edits the active theme, so
+   * one change applies to every song and reading in the service.
    */
   const handleUpdateTheme = (updated: Partial<Theme>) => {
-    const scopedItem =
-      activeItem && (activeItem.type === 'song' || activeItem.type === 'bible') ? activeItem : null;
-    if (!scopedItem) {
-      setThemes(prev => prev.map(t => (t.id === activeTheme.id ? { ...t, ...updated } : t)));
-      return;
-    }
-    setPlaylist(prev =>
-      prev.map(item =>
-        item.id === scopedItem.id
-          ? { ...item, themeOverride: { ...(item.themeOverride || {}), ...updated } }
-          : item
-      )
-    );
-  };
-
-  /** Drop this item's slide settings and fall back to the service theme */
-  const handleResetThemeOverride = () => {
-    if (!activeItem) return;
-    setPlaylist(prev =>
-      prev.map(item => (item.id === activeItem.id ? { ...item, themeOverride: undefined } : item))
-    );
+    setThemes(prev => prev.map(t => (t.id === activeTheme.id ? { ...t, ...updated } : t)));
   };
 
   const handleUploadFont = async (file: File) => {
@@ -587,10 +550,10 @@ export const App: React.FC = () => {
   useEffect(() => {
     BroadcastService.postMessage({
       type: 'THEME_CHANGE',
-      // Outputs must render the on-air item's own slide settings.
-      theme: liveTheme
+      // Slide settings are service-wide, so every output renders the same theme.
+      theme: activeTheme
     });
-  }, [liveTheme]);
+  }, [activeTheme]);
 
   useEffect(() => {
     BroadcastService.postMessage({
@@ -640,7 +603,7 @@ export const App: React.FC = () => {
   useEffect(() => {
     const unsub = BroadcastService.subscribe((payload) => {
       if (payload.type === 'REQUEST_INITIAL_STATE') {
-        BroadcastService.postMessage({ type: 'THEME_CHANGE', theme: liveTheme });
+        BroadcastService.postMessage({ type: 'THEME_CHANGE', theme: activeTheme });
         BroadcastService.postMessage({ type: 'TRANSITION_CHANGE', transition });
         BroadcastService.postMessage({ type: 'EMERGENCY_STATE_CHANGE', emergency });
         BroadcastService.postMessage({ type: 'GLOBAL_VIDEO_BG_CHANGE', globalVideoBgUrl });
@@ -673,7 +636,7 @@ export const App: React.FC = () => {
     });
     return () => unsub();
   }, [
-    liveTheme,
+    activeTheme,
     transition,
     emergency,
     globalVideoBgUrl,
@@ -2331,8 +2294,7 @@ export const App: React.FC = () => {
           activeItem={activeItem}
           previewSlide={previewSlide}
           liveSlide={liveSlide}
-          activeTheme={resolvedTheme}
-          liveTheme={liveTheme}
+          activeTheme={activeTheme}
           previewMedia={previewMediaAsset}
           onPresentPreviewMedia={asset => handlePlayVideoNow(asset)}
           onClearPreviewMedia={() => setPreviewMediaAsset(null)}
@@ -2404,10 +2366,8 @@ export const App: React.FC = () => {
         <InspectorPanel
           open={isInspectorOpen}
           onClose={() => setIsInspectorOpen(false)}
-          theme={resolvedTheme}
-          itemScoped={!!activeItem && (activeItem.type === 'song' || activeItem.type === 'bible')}
+          theme={activeTheme}
           onUpdateTheme={handleUpdateTheme}
-          onResetThemeOverride={activeItem?.themeOverride ? handleResetThemeOverride : undefined}
           customFonts={customFonts}
           onUploadFont={handleUploadFont}
           activeSlide={previewSlide}

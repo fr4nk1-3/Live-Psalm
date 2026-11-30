@@ -68,12 +68,6 @@ export interface PlaylistItem {
   metadata?: Record<string, any>;
   /** Video URL that loops silently behind ALL slides of this item (item-level BG) */
   videoBackgroundUrl?: string;
-  /**
-   * Slide-settings overrides that apply only to this song / passage.
-   * Layered over the active theme so one item can carry its own font, sizes,
-   * colours, bands and background without touching the rest of the service.
-   */
-  themeOverride?: Partial<Theme>;
   /** ProPresenter auto-advance slide loop interval in seconds (0 or undefined = disabled) */
   autoAdvanceSeconds?: number;
   /** Remembered last viewed slide ID for this item */

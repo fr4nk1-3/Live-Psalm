@@ -67,8 +67,6 @@ interface CenterWorkspaceProps {
   previewSlide: Slide | null;
   liveSlide: Slide | null;
   activeTheme: Theme;
-  /** Theme of the item that is actually on air (may differ from the selection) */
-  liveTheme?: Theme;
   audienceViewMode?: 'near' | 'far';
   quickPinnedItems?: QuickPinnedItem[];
   lastViewedSlideMap?: Record<string, string>;
@@ -430,7 +428,6 @@ export const CenterWorkspace: React.FC<CenterWorkspaceProps> = ({
   previewSlide,
   liveSlide,
   activeTheme,
-  liveTheme,
   audienceViewMode = 'near',
   quickPinnedItems = [],
   lastViewedSlideMap = {},
@@ -938,7 +935,7 @@ export const CenterWorkspace: React.FC<CenterWorkspaceProps> = ({
             {liveSlide ? (
               <SlideCanvas
                 slide={liveSlide}
-                theme={liveTheme || activeTheme}
+                theme={activeTheme}
                 label="Program"
                 isLive={true}
                 audienceViewMode={audienceViewMode}

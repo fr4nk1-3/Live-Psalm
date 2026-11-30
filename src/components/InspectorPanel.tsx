@@ -18,10 +18,6 @@ import { SlideCanvas } from './CenterWorkspace';
 interface InspectorPanelProps {
   theme: Theme;
   onUpdateTheme: (updated: Partial<Theme>) => void;
-  /** Present when the selected item carries its own slide settings */
-  onResetThemeOverride?: () => void;
-  /** True when the settings being edited belong to one song or passage */
-  itemScoped?: boolean;
   /** Fonts uploaded by the operator and registered as @font-face */
   customFonts?: CustomFont[];
   onUploadFont?: (file: File) => void;
@@ -46,8 +42,6 @@ const clampInt = (value: number, min: number, max: number) =>
 export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   theme,
   onUpdateTheme,
-  onResetThemeOverride,
-  itemScoped = false,
   customFonts = [],
   onUploadFont,
   activeSlide,
@@ -66,9 +60,9 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   const videos = mediaList.filter(m => m.type === 'video');
   const isScripture = activeSlide?.sectionLabel === 'Scripture';
   const scopedFonts = customFonts.filter(font => !FONT_STACK.includes(font.family));
-  const mainSize = Math.min(200, Math.max(24, Math.round(theme.fontSize || 120)));
-  const topSize = Math.min(70, Math.max(8, Math.round(theme.topFontSize ?? 35)));
-  const bottomSize = Math.min(70, Math.max(8, Math.round(theme.bottomFontSize ?? 30)));
+  const mainSize = Math.min(200, Math.max(24, Math.round(theme.fontSize || 140)));
+  const topSize = Math.min(70, Math.max(8, Math.round(theme.topFontSize ?? 50)));
+  const bottomSize = Math.min(70, Math.max(8, Math.round(theme.bottomFontSize ?? 35)));
   const showTop = theme.showTopZone !== false;
   const showBottom = theme.showBottomZone !== false;
 
@@ -80,39 +74,20 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
         <SheetHeader>
           <SheetTitle>Slide settings</SheetTitle>
           <SheetDescription>
-            {itemScoped
-              ? `${activeItem?.type === 'bible' ? 'This passage' : 'This song'} keeps its own look. ${
-                  activeSlide ? `${activeSlide.sectionLabel || 'Slide'} · ${activeItem?.title ?? ''}` : ''
-                }`
-              : activeSlide
-              ? `${activeSlide.sectionLabel || 'Slide'} · ${activeItem?.title ?? 'No item selected'}`
+            {activeSlide
+              ? `All slides · ${activeSlide.sectionLabel || activeSlide.title || 'Slide'}`
               : 'Select a slide to adjust its text, type and background.'}
           </SheetDescription>
         </SheetHeader>
 
         <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-4 py-4">
-          {itemScoped && (
-            <div className="flex items-start justify-between gap-2 rounded-md border border-border bg-muted/40 px-2.5 py-2">
-              <div className="min-w-0">
-                <p className="text-xs font-medium text-foreground">
-                  {activeItem?.type === 'bible' ? 'Passage settings' : 'Song settings'}
-                </p>
-                <p className="mt-0.5 text-2xs leading-relaxed text-muted-foreground">
-                  These changes stay with “{activeItem?.title}”. Other songs and passages keep the service theme.
-                </p>
-              </div>
-              {onResetThemeOverride && (
-                <Button
-                  size="xs"
-                  variant="ghost"
-                  onClick={onResetThemeOverride}
-                  className="shrink-0 text-muted-foreground hover:text-destructive"
-                >
-                  Reset
-                </Button>
-              )}
-            </div>
-          )}
+          <div className="rounded-md border border-border bg-muted/40 px-2.5 py-2">
+            <p className="text-xs font-medium text-foreground">Service-wide settings</p>
+            <p className="mt-0.5 text-2xs leading-relaxed text-muted-foreground">
+              These apply to every song, reading and slide in the service. Change the theme to give a different
+              service its own look.
+            </p>
+          </div>
 
           {/* Live designer canvas — every control below updates it immediately */}
           <div
