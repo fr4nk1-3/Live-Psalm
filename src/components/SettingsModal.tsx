@@ -15,6 +15,7 @@ import {
   createCaptureElement,
   createVideoDeviceElement
 } from '../scene/types';
+import { selectVideoInputAsScene, videoInputStore } from '../scene/videoInputs';
 import { cn } from '../lib/utils';
 import { Button } from './ui/button';
 import { Input } from './ui/input';
@@ -149,8 +150,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   useEffect(() => {
     if (!isOpen || activeTab !== 'io') return;
-    void audioOutputMonitor.apply(monitor, audio.deviceId);
-  }, [isOpen, activeTab, monitor, audio.deviceId]);
+    void audioOutputMonitor.apply(monitor, audio.deviceId, audio.gain, audio.muted);
+  }, [isOpen, activeTab, monitor, audio.deviceId, audio.gain, audio.muted]);
 
   const xmlFileInputRef = React.useRef<HTMLInputElement>(null);
   const backupFileInputRef = React.useRef<HTMLInputElement>(null);
@@ -1012,6 +1013,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 setTimeout(() => setIoNotice(''), 2500);
               };
               const addSceneVideoElement = (element: ReturnType<typeof createCameraElement> | ReturnType<typeof createBrowserElement> | ReturnType<typeof createCaptureElement> | ReturnType<typeof createVideoDeviceElement>) => {
+                // Save to the shared video inputs list so it can be selected directly as a Scene
+                videoInputStore.upsert({
+                  name: element.name,
+                  kind: element.type,
+                  deviceId: 'deviceId' in element ? element.deviceId : undefined,
+                  url: 'url' in element ? element.url : undefined
+                });
                 if (!targetScene) return;
                 const lowestZ = targetScene.elements.reduce((min, el) => Math.min(min, el.zIndex), 0);
                 sceneLibrary.updateScene(targetScene.id, current => ({
@@ -1025,7 +1033,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     }
                   ]
                 }));
-                flashIoNotice(`Added "${element.name}" to ${targetScene.name}`);
+                flashIoNotice(`Added "${element.name}" to ${targetScene.name} & saved to Video Inputs`);
               };
               return (
               <div className="space-y-5">
@@ -1234,6 +1242,23 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                     aria-label={`URL for ${el.name}`}
                                   />
                                 )}
+                                <Button
+                                  type="button"
+                                  size="xs"
+                                  variant="outline"
+                                  onClick={() => {
+                                    const saved = videoInputStore.upsert({
+                                      name: el.name,
+                                      kind: el.type as 'camera' | 'videoDevice' | 'browser' | 'display' | 'window',
+                                      deviceId: 'deviceId' in el ? el.deviceId : undefined,
+                                      url: 'url' in el ? el.url : undefined
+                                    });
+                                    selectVideoInputAsScene(saved, false);
+                                    flashIoNotice(`Scene "${saved.name}" ready in Scenes`);
+                                  }}
+                                >
+                                  Use as scene
+                                </Button>
                                 <Button
                                   type="button"
                                   size="xs"

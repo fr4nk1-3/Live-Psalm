@@ -27,6 +27,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <time.h>
@@ -38,6 +39,7 @@
 #include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+#include <pthread.h>
 #include <sys/ioctl.h>
 #include <sys/select.h>
 #include <sys/socket.h>
@@ -785,7 +787,7 @@ static int cmd_stream_scene(int argc, char **argv) {
     }
 
     args[a++] = "-c:a"; args[a++] = "aac";
-    args[a++] = "-b:a"; args[a++] = "160k";
+    args[a++] = "-b:a"; args[a++] = "192k";
     args[a++] = "-ar"; args[a++] = "48000";
     args[a++] = "-ac"; args[a++] = "2";
     args[a++] = "-y";
@@ -1126,14 +1128,74 @@ static int cmd_mjpeg_proxy(int argc, char **argv) {
       }
 
       for (;;) {
+        /* Prefer multipart Content-Length header when present (avoids truncating on EXIF FF D9) */
+        int cl_pos = -1;
+        size_t scan_limit = len < 2048 ? len : 2048;
+        for (size_t i = 0; i + 15 < scan_limit; i++) {
+          if ((buf[i] == 'C' || buf[i] == 'c') &&
+              strncasecmp((const char *)(buf + i), "content-length:", 15) == 0) {
+            cl_pos = (int)i;
+            break;
+          }
+        }
+
+        if (cl_pos >= 0) {
+          /* Find end of multipart headers (\r\n\r\n) after Content-Length */
+          int hdr_end = -1;
+          for (size_t i = (size_t)cl_pos; i + 3 < len && i < (size_t)cl_pos + 1024; i++) {
+            if (buf[i] == '\r' && buf[i + 1] == '\n' && buf[i + 2] == '\r' && buf[i + 3] == '\n') {
+              hdr_end = (int)(i + 4);
+              break;
+            }
+          }
+          if (hdr_end < 0) break; /* wait for complete part headers */
+
+          const char *num_p = (const char *)(buf + cl_pos + 15);
+          while (*num_p == ' ' || *num_p == '\t') num_p++;
+          unsigned long cl_val = strtoul(num_p, NULL, 10);
+          if (cl_val == 0 || cl_val > 4 * 1024 * 1024) {
+            /* Malformed Content-Length, advance past header */
+            size_t rem = len - (size_t)hdr_end;
+            if (rem > 0) memmove(buf, buf + hdr_end, rem);
+            len = rem;
+            continue;
+          }
+          if (len < (size_t)hdr_end + (size_t)cl_val) break; /* wait for full JPEG body */
+
+          const uint8_t *frame_ptr = buf + hdr_end;
+          uint32_t frame_len = (uint32_t)cl_val;
+          if (frame_len >= 4 && frame_ptr[0] == 0xFF && frame_ptr[1] == 0xD8) {
+            uint8_t hdr[8];
+            hdr[0] = 'L'; hdr[1] = 'P'; hdr[2] = 'J'; hdr[3] = 'F';
+            hdr[4] = (uint8_t)(frame_len & 0xFF);
+            hdr[5] = (uint8_t)((frame_len >> 8) & 0xFF);
+            hdr[6] = (uint8_t)((frame_len >> 16) & 0xFF);
+            hdr[7] = (uint8_t)((frame_len >> 24) & 0xFF);
+            if (write_exact(STDOUT_FILENO, hdr, 8) < 0 ||
+                write_exact(STDOUT_FILENO, frame_ptr, frame_len) < 0) {
+              free(buf);
+              close(sock);
+              return 0;
+            }
+            got_frame = 1;
+          }
+          size_t consumed = (size_t)hdr_end + (size_t)cl_val;
+          size_t rem = len - consumed;
+          if (rem > 0) memmove(buf, buf + consumed, rem);
+          len = rem;
+          continue;
+        }
+
+        /* Fallback when server omits Content-Length: scan for JPEG SOI..EOI */
         int soi = find_jpeg_marker(buf, len, 0xFF, 0xD8, 0);
         if (soi < 0) {
-          if (len > 1) {
-            buf[0] = buf[len - 1];
-            len = 1;
+          if (len > 512) {
+            memmove(buf, buf + (len - 512), 512);
+            len = 512;
           }
           break;
         }
+        /* Wait briefly if multipart header containing Content-Length might still be arriving */
         if (soi > 0) {
           memmove(buf, buf + soi, len - (size_t)soi);
           len -= (size_t)soi;
@@ -1175,6 +1237,382 @@ static int cmd_mjpeg_proxy(int argc, char **argv) {
 #endif
 }
 
+#ifdef __linux__
+#define MJPEG_MAX_CLIENTS 16
+
+typedef struct {
+  pthread_mutex_t mu;
+  int listen_fd;
+  int clients[MJPEG_MAX_CLIENTS];
+  uint8_t *latest_frame;
+  size_t latest_len;
+  size_t latest_cap;
+} mjpeg_hub_t;
+
+static int send_nonblock_all(int fd, const uint8_t *data, size_t len) {
+  size_t off = 0;
+  int retries = 0;
+  while (off < len) {
+    ssize_t n = send(fd, data + off, len - off, MSG_NOSIGNAL);
+    if (n > 0) {
+      off += (size_t)n;
+      retries = 0;
+      continue;
+    }
+    if (n < 0 && errno == EINTR) continue;
+    if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+      if (off == 0) return 1; /* skip entire frame if client socket buffer is full */
+      if (++retries > 50) return -1; /* stalled mid-frame; drop client */
+      struct timespec ts = { 0, 1000000 }; /* 1 ms */
+      nanosleep(&ts, NULL);
+      continue;
+    }
+    return -1;
+  }
+  return 0;
+}
+
+static void mjpeg_hub_broadcast(mjpeg_hub_t *hub, const uint8_t *frame, size_t frame_len) {
+  char part_hdr[160];
+  int hdr_len = snprintf(
+    part_hdr, sizeof(part_hdr),
+    "--lpframe\r\nContent-Type: image/jpeg\r\nContent-Length: %zu\r\n\r\n",
+    frame_len
+  );
+  if (hdr_len <= 0) return;
+
+  pthread_mutex_lock(&hub->mu);
+  if (frame_len > hub->latest_cap) {
+    uint8_t *nb = (uint8_t *)realloc(hub->latest_frame, frame_len);
+    if (nb) {
+      hub->latest_frame = nb;
+      hub->latest_cap = frame_len;
+    }
+  }
+  if (hub->latest_frame && frame_len <= hub->latest_cap) {
+    memcpy(hub->latest_frame, frame, frame_len);
+    hub->latest_len = frame_len;
+  }
+
+  for (int i = 0; i < MJPEG_MAX_CLIENTS; i++) {
+    int cfd = hub->clients[i];
+    if (cfd < 0) continue;
+    int r = send_nonblock_all(cfd, (const uint8_t *)part_hdr, (size_t)hdr_len);
+    if (r == 0) r = send_nonblock_all(cfd, frame, frame_len);
+    if (r == 0) r = send_nonblock_all(cfd, (const uint8_t *)"\r\n", 2);
+    if (r < 0) {
+      close(cfd);
+      hub->clients[i] = -1;
+    }
+  }
+  pthread_mutex_unlock(&hub->mu);
+}
+
+static void *mjpeg_accept_thread(void *arg) {
+  mjpeg_hub_t *hub = (mjpeg_hub_t *)arg;
+  while (!g_stop_requested) {
+    fd_set rfds;
+    FD_ZERO(&rfds);
+    FD_SET(hub->listen_fd, &rfds);
+    struct timeval tv = { 0, 200000 }; /* 200ms */
+    int sel = select(hub->listen_fd + 1, &rfds, NULL, NULL, &tv);
+    if (sel <= 0) continue;
+
+    int cfd = accept(hub->listen_fd, NULL, NULL);
+    if (cfd < 0) continue;
+
+    int nodelay = 1;
+    setsockopt(cfd, IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof(nodelay));
+    int sndbuf = 512 * 1024;
+    setsockopt(cfd, SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof(sndbuf));
+    struct timeval rtv = { 1, 0 };
+    setsockopt(cfd, SOL_SOCKET, SO_RCVTIMEO, &rtv, sizeof(rtv));
+
+    /* Drain HTTP request line/headers briefly */
+    char reqbuf[1024];
+    (void)recv(cfd, reqbuf, sizeof(reqbuf), 0);
+
+    const char *resp =
+      "HTTP/1.1 200 OK\r\n"
+      "Content-Type: multipart/x-mixed-replace; boundary=lpframe\r\n"
+      "Cache-Control: no-cache, no-store, must-revalidate\r\n"
+      "Pragma: no-cache\r\n"
+      "Connection: close\r\n"
+      "Access-Control-Allow-Origin: *\r\n\r\n";
+
+    int flags = fcntl(cfd, F_GETFL, 0);
+    if (flags >= 0) fcntl(cfd, F_SETFL, flags | O_NONBLOCK);
+
+    if (send_nonblock_all(cfd, (const uint8_t *)resp, strlen(resp)) != 0) {
+      close(cfd);
+      continue;
+    }
+
+    pthread_mutex_lock(&hub->mu);
+    int slot = -1;
+    for (int i = 0; i < MJPEG_MAX_CLIENTS; i++) {
+      if (hub->clients[i] < 0) {
+        slot = i;
+        break;
+      }
+    }
+    if (slot < 0) {
+      close(cfd);
+    } else {
+      hub->clients[slot] = cfd;
+      if (hub->latest_frame && hub->latest_len > 0) {
+        char part_hdr[160];
+        int hdr_len = snprintf(
+          part_hdr, sizeof(part_hdr),
+          "--lpframe\r\nContent-Type: image/jpeg\r\nContent-Length: %zu\r\n\r\n",
+          hub->latest_len
+        );
+        if (hdr_len > 0) {
+          int r = send_nonblock_all(cfd, (const uint8_t *)part_hdr, (size_t)hdr_len);
+          if (r == 0) r = send_nonblock_all(cfd, hub->latest_frame, hub->latest_len);
+          if (r == 0) r = send_nonblock_all(cfd, (const uint8_t *)"\r\n", 2);
+          if (r < 0) {
+            close(cfd);
+            hub->clients[slot] = -1;
+          }
+        }
+      }
+    }
+    pthread_mutex_unlock(&hub->mu);
+  }
+  return NULL;
+}
+#endif
+
+static int cmd_mjpeg_http(int argc, char **argv) {
+#ifdef __linux__
+  signal(SIGTERM, handle_sigterm);
+  signal(SIGINT, handle_sigterm);
+  signal(SIGPIPE, SIG_IGN);
+
+  int lfd = socket(AF_INET, SOCK_STREAM, 0);
+  if (lfd < 0) return 1;
+  int reuse = 1;
+  setsockopt(lfd, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
+
+  struct sockaddr_in addr;
+  memset(&addr, 0, sizeof(addr));
+  addr.sin_family = AF_INET;
+  addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  addr.sin_port = 0; /* ephemeral free port */
+  if (bind(lfd, (struct sockaddr *)&addr, sizeof(addr)) != 0 || listen(lfd, 16) != 0) {
+    close(lfd);
+    return 1;
+  }
+
+  socklen_t alen = sizeof(addr);
+  if (getsockname(lfd, (struct sockaddr *)&addr, &alen) != 0) {
+    close(lfd);
+    return 1;
+  }
+  int port_num = ntohs(addr.sin_port);
+
+  mjpeg_hub_t hub;
+  memset(&hub, 0, sizeof(hub));
+  pthread_mutex_init(&hub.mu, NULL);
+  hub.listen_fd = lfd;
+  for (int i = 0; i < MJPEG_MAX_CLIENTS; i++) hub.clients[i] = -1;
+
+  pthread_t accept_tid;
+  if (pthread_create(&accept_tid, NULL, mjpeg_accept_thread, &hub) != 0) {
+    close(lfd);
+    pthread_mutex_destroy(&hub.mu);
+    return 1;
+  }
+
+  printf("{\"ok\":true,\"port\":%d,\"url\":\"http://127.0.0.1:%d/video\"}\n", port_num, port_num);
+  fflush(stdout);
+
+  size_t cap = 512 * 1024;
+  size_t max_cap = 4 * 1024 * 1024;
+  uint8_t *buf = (uint8_t *)malloc(cap);
+
+  while (!g_stop_requested && buf) {
+    int connected_any = 0;
+    for (int argi = 2; argi < argc && !g_stop_requested; argi++) {
+      char host[256], port[32], path[1024];
+      if (parse_http_url(argv[argi], host, sizeof(host), port, sizeof(port), path, sizeof(path)) != 0) {
+        continue;
+      }
+
+      struct addrinfo hints;
+      memset(&hints, 0, sizeof(hints));
+      hints.ai_family = AF_UNSPEC;
+      hints.ai_socktype = SOCK_STREAM;
+      struct addrinfo *res = NULL;
+      if (getaddrinfo(host, port, &hints, &res) != 0 || !res) continue;
+
+      int sock = -1;
+      for (struct addrinfo *rp = res; rp != NULL; rp = rp->ai_next) {
+        sock = socket(rp->ai_family, rp->ai_socktype, rp->ai_protocol);
+        if (sock < 0) continue;
+        struct timeval tv = { 5, 0 };
+        setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+        setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+        int nodelay = 1;
+        setsockopt(sock, IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof(nodelay));
+        if (connect(sock, rp->ai_addr, rp->ai_addrlen) == 0) break;
+        close(sock);
+        sock = -1;
+      }
+      freeaddrinfo(res);
+      if (sock < 0) continue;
+
+      char req[1536];
+      int req_len = snprintf(
+        req, sizeof(req),
+        "GET %s HTTP/1.1\r\nHost: %s:%s\r\nConnection: close\r\nAccept: multipart/x-mixed-replace,image/jpeg,*/*\r\n\r\n",
+        path, host, port
+      );
+      if (req_len <= 0 || write_exact(sock, req, (size_t)req_len) < 0) {
+        close(sock);
+        continue;
+      }
+
+      size_t len = 0;
+      int headers_done = 0;
+      int status_ok = 0;
+
+      while (!g_stop_requested) {
+        if (len + 65536 > cap) {
+          if (cap < max_cap) {
+            size_t next_cap = cap * 2;
+            if (next_cap > max_cap) next_cap = max_cap;
+            uint8_t *nb = (uint8_t *)realloc(buf, next_cap);
+            if (nb) {
+              buf = nb;
+              cap = next_cap;
+            }
+          }
+          if (len + 65536 > cap) len = 0;
+        }
+
+        ssize_t n = recv(sock, buf + len, 65536, 0);
+        if (n <= 0) break;
+        len += (size_t)n;
+
+        if (!headers_done) {
+          for (size_t i = 0; i + 3 < len; i++) {
+            if (buf[i] == '\r' && buf[i + 1] == '\n' && buf[i + 2] == '\r' && buf[i + 3] == '\n') {
+              buf[i] = '\0';
+              if (strstr((const char *)buf, " 200 ") != NULL) status_ok = 1;
+              size_t body_off = i + 4;
+              size_t rem = len - body_off;
+              if (rem > 0) memmove(buf, buf + body_off, rem);
+              len = rem;
+              headers_done = 1;
+              break;
+            }
+          }
+          if (!headers_done) {
+            if (len > 16384) break;
+            continue;
+          }
+          if (!status_ok) break;
+          connected_any = 1;
+        }
+
+        for (;;) {
+          int cl_pos = -1;
+          size_t scan_limit = len < 2048 ? len : 2048;
+          for (size_t i = 0; i + 15 < scan_limit; i++) {
+            if ((buf[i] == 'C' || buf[i] == 'c') &&
+                strncasecmp((const char *)(buf + i), "content-length:", 15) == 0) {
+              cl_pos = (int)i;
+              break;
+            }
+          }
+
+          if (cl_pos >= 0) {
+            int hdr_end = -1;
+            for (size_t i = (size_t)cl_pos; i + 3 < len && i < (size_t)cl_pos + 1024; i++) {
+              if (buf[i] == '\r' && buf[i + 1] == '\n' && buf[i + 2] == '\r' && buf[i + 3] == '\n') {
+                hdr_end = (int)(i + 4);
+                break;
+              }
+            }
+            if (hdr_end < 0) break;
+
+            const char *num_p = (const char *)(buf + cl_pos + 15);
+            while (*num_p == ' ' || *num_p == '\t') num_p++;
+            unsigned long cl_val = strtoul(num_p, NULL, 10);
+            if (cl_val == 0 || cl_val > 4 * 1024 * 1024) {
+              size_t rem = len - (size_t)hdr_end;
+              if (rem > 0) memmove(buf, buf + hdr_end, rem);
+              len = rem;
+              continue;
+            }
+            if (len < (size_t)hdr_end + (size_t)cl_val) break;
+
+            const uint8_t *frame_ptr = buf + hdr_end;
+            if (cl_val >= 4 && frame_ptr[0] == 0xFF && frame_ptr[1] == 0xD8) {
+              mjpeg_hub_broadcast(&hub, frame_ptr, (size_t)cl_val);
+            }
+            size_t consumed = (size_t)hdr_end + (size_t)cl_val;
+            size_t rem = len - consumed;
+            if (rem > 0) memmove(buf, buf + consumed, rem);
+            len = rem;
+            continue;
+          }
+
+          int soi = find_jpeg_marker(buf, len, 0xFF, 0xD8, 0);
+          if (soi < 0) {
+            if (len > 512) {
+              memmove(buf, buf + (len - 512), 512);
+              len = 512;
+            }
+            break;
+          }
+          if (soi > 0) {
+            memmove(buf, buf + soi, len - (size_t)soi);
+            len -= (size_t)soi;
+          }
+          int eoi = find_jpeg_marker(buf, len, 0xFF, 0xD9, 2);
+          if (eoi < 0) break;
+
+          size_t frame_len = (size_t)(eoi + 2);
+          mjpeg_hub_broadcast(&hub, buf, frame_len);
+          size_t rem = len - frame_len;
+          if (rem > 0) memmove(buf, buf + frame_len, rem);
+          len = rem;
+        }
+      }
+
+      close(sock);
+      if (connected_any) break;
+    }
+
+    if (!g_stop_requested) {
+      struct timespec ts = { 0, 500000000 }; /* 500ms reconnect delay */
+      nanosleep(&ts, NULL);
+    }
+  }
+
+  free(buf);
+  g_stop_requested = 1;
+  pthread_join(accept_tid, NULL);
+  pthread_mutex_lock(&hub.mu);
+  for (int i = 0; i < MJPEG_MAX_CLIENTS; i++) {
+    if (hub.clients[i] >= 0) close(hub.clients[i]);
+  }
+  free(hub.latest_frame);
+  pthread_mutex_unlock(&hub.mu);
+  pthread_mutex_destroy(&hub.mu);
+  close(lfd);
+  return 0;
+#else
+  (void)argc;
+  (void)argv;
+  fprintf(stderr, "MJPEG HTTP server requires POSIX/Linux\n");
+  return 1;
+#endif
+}
+
 int main(int argc, char **argv) {
   if (argc < 2) {
     return cmd_status();
@@ -1199,6 +1637,9 @@ int main(int argc, char **argv) {
   }
   if (strcmp(argv[1], "--mjpeg-proxy") == 0) {
     return cmd_mjpeg_proxy(argc, argv);
+  }
+  if (strcmp(argv[1], "--mjpeg-http") == 0) {
+    return cmd_mjpeg_http(argc, argv);
   }
   if (strcmp(argv[1], "--benchmark") == 0) {
     int w = (argc > 2) ? atoi(argv[2]) : 1920;

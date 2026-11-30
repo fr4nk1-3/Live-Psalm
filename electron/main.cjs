@@ -12,9 +12,13 @@ const os = require('os');
 const { execFile, execFileSync, spawn } = require('child_process');
 
 function getIconPath() {
-  const prodPath = path.join(__dirname, '../dist/icon.png');
-  const devPath = path.join(__dirname, '../public/icon.png');
-  return fs.existsSync(prodPath) ? prodPath : devPath;
+  const file = process.platform === 'win32' ? 'icon.ico' : 'icon.png';
+  const prodPath = path.join(__dirname, '../dist', file);
+  const devPath = path.join(__dirname, '../public', file);
+  if (fs.existsSync(prodPath)) return prodPath;
+  if (fs.existsSync(devPath)) return devPath;
+  const fallbackProd = path.join(__dirname, '../dist/icon.png');
+  return fs.existsSync(fallbackProd) ? fallbackProd : path.join(__dirname, '../public/icon.png');
 }
 
 let mainWindow = null;
@@ -122,8 +126,11 @@ function getLocalIpAddresses() {
   return addresses.length > 0 ? addresses : ['127.0.0.1'];
 }
 
+let localNetworkPort = 8080;
+
 function startLocalNetworkServer() {
   const PORT = 8080;
+  localNetworkPort = PORT;
   const server = http.createServer((req, res) => {
     try {
       const parsedUrl = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
@@ -680,6 +687,21 @@ ipcMain.handle('check-ffmpeg', () => probeFfmpeg());
   // Scene sources: enumerate screens and windows for display/window capture.
   ipcMain.handle('get-desktop-sources', async (_event, kind) => {
     try {
+      const isWayland =
+        process.platform === 'linux' &&
+        (process.env.XDG_SESSION_TYPE === 'wayland' || Boolean(process.env.WAYLAND_DISPLAY));
+      if (isWayland) {
+        // Avoid Electron 32 PipeWire ScreenCastPortal SIGSEGV on Wayland when thumbnailing sources;
+        // use the safe system picker via getDisplayMedia() instead.
+        return [
+          {
+            id: 'wayland-picker',
+            name: kind === 'window' ? 'Choose Window (Wayland System Picker)' : 'Choose Screen (Wayland System Picker)',
+            type: kind === 'window' ? 'window' : 'screen',
+            thumbnail: ''
+          }
+        ];
+      }
       const { desktopCapturer } = require('electron');
       const types = kind === 'window' ? ['window'] : kind === 'screen' ? ['screen'] : ['screen', 'window'];
       const sources = await desktopCapturer.getSources({
@@ -1526,67 +1548,58 @@ ipcMain.handle('mjpeg-start', async (_event, payload) => {
   const existing = activeMjpegProxies.get(key);
   if (existing) {
     existing.refs += 1;
-    if (existing.latestFrame) {
-      for (const win of BrowserWindow.getAllWindows()) {
-        if (!win.isDestroyed()) win.webContents.send('mjpeg-frame', { key, data: existing.latestFrame });
-      }
-    }
-    return { native: true, engine: 'live_psalms_engine.c' };
+    return { native: true, engine: 'live_psalms_engine.c', streamUrl: existing.streamUrl };
   }
 
   const bin = getNativeEnginePath();
   if (!bin || process.platform !== 'linux') return { native: false };
 
-  const proc = spawn(bin, ['--mjpeg-proxy', ...urls], { stdio: ['ignore', 'pipe', 'ignore'] });
-  const state = { proc, refs: 1, latestFrame: null, gotFrame: false };
-  activeMjpegProxies.set(key, state);
+  return await new Promise((resolve) => {
+    const proc = spawn(bin, ['--mjpeg-http', ...urls], { stdio: ['ignore', 'pipe', 'ignore'] });
+    let settled = false;
+    let outBuf = '';
 
-  let buf = Buffer.alloc(0);
-  proc.stdout.on('data', (chunk) => {
-    buf = buf.length === 0 ? chunk : Buffer.concat([buf, chunk]);
-    while (buf.length >= 8) {
-      if (buf[0] !== 0x4c || buf[1] !== 0x50 || buf[2] !== 0x4a || buf[3] !== 0x46) {
-        const nextMagic = buf.indexOf('LPJF');
-        if (nextMagic < 0) {
-          buf = Buffer.alloc(0);
-          break;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      resolve(result);
+    };
+
+    const timer = setTimeout(() => {
+      if (!settled) {
+        try { proc.kill('SIGTERM'); } catch {}
+        finish({ native: false });
+      }
+    }, 3000);
+
+    proc.stdout.on('data', (chunk) => {
+      if (settled) return;
+      outBuf += chunk.toString('utf8');
+      const nl = outBuf.indexOf('\n');
+      if (nl < 0) return;
+      const line = outBuf.slice(0, nl).trim();
+      clearTimeout(timer);
+      try {
+        const info = JSON.parse(line);
+        if (info?.ok && info?.url) {
+          activeMjpegProxies.set(key, { proc, refs: 1, streamUrl: info.url });
+          finish({ native: true, engine: 'live_psalms_engine.c', streamUrl: info.url });
+          return;
         }
-        buf = buf.subarray(nextMagic);
-        if (buf.length < 8) break;
+      } catch {}
+      try { proc.kill('SIGTERM'); } catch {}
+      finish({ native: false });
+    });
+
+    proc.on('close', () => {
+      clearTimeout(timer);
+      const current = activeMjpegProxies.get(key);
+      if (current && current.proc === proc) {
+        activeMjpegProxies.delete(key);
       }
-      const frameLen = buf.readUInt32LE(4);
-      if (frameLen === 0 || frameLen > 4 * 1024 * 1024) {
-        buf = buf.subarray(4);
-        continue;
-      }
-      if (buf.length < 8 + frameLen) break;
-      const frame = Buffer.from(buf.subarray(8, 8 + frameLen));
-      buf = buf.subarray(8 + frameLen);
-      state.gotFrame = true;
-      state.latestFrame = frame;
-      for (const win of BrowserWindow.getAllWindows()) {
-        if (!win.isDestroyed()) {
-          win.webContents.send('mjpeg-frame', { key, data: frame });
-        }
-      }
-    }
+      finish({ native: false });
+    });
   });
-
-  proc.on('close', () => {
-    const current = activeMjpegProxies.get(key);
-    if (current && current.proc === proc) {
-      activeMjpegProxies.delete(key);
-      if (!current.gotFrame) {
-        for (const win of BrowserWindow.getAllWindows()) {
-          if (!win.isDestroyed()) {
-            win.webContents.send('mjpeg-error', { key });
-          }
-        }
-      }
-    }
-  });
-
-  return { native: true, engine: 'live_psalms_engine.c' };
 });
 
 ipcMain.on('mjpeg-stop', (_event, payload) => {
@@ -1686,6 +1699,14 @@ app.whenReady().then(async () => {
       }
     });
     session.defaultSession.setPermissionCheckHandler(() => true);
+    if (typeof session.defaultSession.setDisplayMediaRequestHandler === 'function') {
+      session.defaultSession.setDisplayMediaRequestHandler(
+        (_request, callback) => {
+          callback({});
+        },
+        { useSystemPicker: true }
+      );
+    }
     session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
       const headers = { ...(details.responseHeaders || {}) };
       if (/^https?:\/\/(localhost|127\.0\.0\.1|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/i.test(details.url)) {

@@ -1,12 +1,14 @@
 /**
- * Shared MJPEG stream decoder for IP Webcam / HTTP MJPEG browser sources.
- * Opens a single fetch() ReadableStream per URL (shared across Preview, Program,
- * and Audience canvases) and decodes JPEG frames via createImageBitmap() so
- * SceneCanvas renders smooth 30-60fps video without <webview> capturePage() stalls.
+ * Zero-JS-per-frame MJPEG stream client for IP Webcam / HTTP MJPEG browser sources.
+ * On Linux, spawns the native C loopback HTTP fan-out server (live_psalms_engine --mjpeg-http)
+ * so the phone only serves ONE TCP socket while Preview, Program, and Audience canvases
+ * read directly from a shared native Chromium <img> decoded in C++ on the GPU.
+ * On Windows/web, connects directly via <img crossOrigin="anonymous"> (with LAN CORS headers
+ * injected by electron/main.cjs).
  */
 
 interface Subscriber {
-  onFrame: (bitmap: ImageBitmap) => void;
+  onFrame: (source: HTMLImageElement | ImageBitmap) => void;
   onError: () => void;
 }
 
@@ -14,18 +16,14 @@ interface SharedMjpegStream {
   key: string;
   refCount: number;
   subscribers: Set<Subscriber>;
-  abortController: AbortController;
-  latestBitmap: ImageBitmap | null;
-  prevBitmap: ImageBitmap | null;
+  img: HTMLImageElement | null;
+  loaded: boolean;
   errored: boolean;
+  disposed: boolean;
   nativeActive: boolean;
-  pendingNativeFrame: Uint8Array | null;
-  decodingNative: boolean;
 }
 
 const activeStreams = new Map<string, SharedMjpegStream>();
-
-const MAX_BUFFER_BYTES = 4 * 1024 * 1024;
 
 function getElectronIpc(): any {
   try {
@@ -35,172 +33,51 @@ function getElectronIpc(): any {
   }
 }
 
-let ipcListenersBound = false;
-
-function ensureIpcListeners(ipc: any) {
-  if (ipcListenersBound || !ipc) return;
-  ipcListenersBound = true;
-
-  ipc.on('mjpeg-frame', (_event: any, payload: { key?: string; data?: Uint8Array }) => {
-    if (!payload?.key || !payload?.data) return;
-    const entry = activeStreams.get(payload.key);
-    if (!entry || !entry.nativeActive) return;
-
-    entry.pendingNativeFrame = payload.data;
-    if (entry.decodingNative) return;
-
-    const decodeLatest = () => {
-      if (!entry.nativeActive || entry.decodingNative || !entry.pendingNativeFrame) return;
-      const bytes = entry.pendingNativeFrame;
-      entry.pendingNativeFrame = null;
-      entry.decodingNative = true;
-
-      const copy = new Uint8Array(bytes.byteLength);
-      copy.set(bytes);
-      createImageBitmap(new Blob([copy], { type: 'image/jpeg' }))
-        .then(bitmap => {
-          if (!activeStreams.has(entry.key)) {
-            bitmap.close();
-            return;
-          }
-          if (entry.prevBitmap && entry.prevBitmap !== entry.latestBitmap) {
-            entry.prevBitmap.close();
-          }
-          entry.prevBitmap = entry.latestBitmap;
-          entry.latestBitmap = bitmap;
-          entry.subscribers.forEach(sub => sub.onFrame(bitmap));
-        })
-        .catch(() => {
-          /* ignore corrupt frame */
-        })
-        .finally(() => {
-          entry.decodingNative = false;
-          if (entry.pendingNativeFrame && entry.nativeActive) {
-            decodeLatest();
-          }
-        });
-    };
-
-    decodeLatest();
-  });
-
-  ipc.on('mjpeg-error', (_event: any, payload: { key?: string }) => {
-    if (!payload?.key) return;
-    const entry = activeStreams.get(payload.key);
-    if (!entry || !entry.nativeActive) return;
-    entry.nativeActive = false;
+function mountNativeMjpegImage(entry: SharedMjpegStream, candidateUrls: string[], index = 0) {
+  if (entry.disposed) return;
+  if (index >= candidateUrls.length) {
     entry.errored = true;
     entry.subscribers.forEach(sub => sub.onError());
-  });
-}
-
-function findMarker(buf: Uint8Array, byte1: number, byte2: number, start = 0): number {
-  const limit = buf.length - 1;
-  for (let i = start; i < limit; i++) {
-    if (buf[i] === byte1 && buf[i + 1] === byte2) return i;
+    return;
   }
-  return -1;
-}
 
-async function pumpMjpegStream(entry: SharedMjpegStream, urls: string[]) {
-  const { signal } = entry.abortController;
+  if (entry.img) {
+    entry.img.onload = null;
+    entry.img.onerror = null;
+    entry.img.src = '';
+    entry.img.remove();
+    entry.img = null;
+  }
 
-  for (const url of urls) {
-    if (signal.aborted) return;
-    try {
-      const response = await fetch(url, {
-        signal,
-        mode: 'cors',
-        cache: 'no-store'
-      });
-      if (!response.ok || !response.body) continue;
+  const img = document.createElement('img');
+  img.crossOrigin = 'anonymous';
+  img.decoding = 'async';
+  // Keep inside viewport with non-zero opacity and no negative z-index so Chromium's
+  // native C++ MJPEG decoder never occlusion-culls or throttles frame updates.
+  img.style.cssText =
+    'position:fixed;left:0;top:0;width:2px;height:2px;opacity:0.01;pointer-events:none;';
 
-      const reader = response.body.getReader();
-      let buffer = new Uint8Array(0);
-      let pendingFrame: Uint8Array | null = null;
-      let decoding = false;
-      let gotAnyFrame = false;
-
-      const decodeNext = () => {
-        if (signal.aborted || decoding || !pendingFrame) return;
-        const frameBytes = pendingFrame;
-        pendingFrame = null;
-        decoding = true;
-
-        const copy = new Uint8Array(frameBytes.byteLength);
-        copy.set(frameBytes);
-        createImageBitmap(new Blob([copy], { type: 'image/jpeg' }))
-          .then(bitmap => {
-            if (signal.aborted) {
-              bitmap.close();
-              return;
-            }
-            gotAnyFrame = true;
-            if (entry.prevBitmap && entry.prevBitmap !== entry.latestBitmap) {
-              entry.prevBitmap.close();
-            }
-            entry.prevBitmap = entry.latestBitmap;
-            entry.latestBitmap = bitmap;
-            entry.subscribers.forEach(sub => sub.onFrame(bitmap));
-          })
-          .catch(() => {
-            /* ignore corrupt frame */
-          })
-          .finally(() => {
-            decoding = false;
-            if (pendingFrame && !signal.aborted) {
-              decodeNext();
-            }
-          });
-      };
-
-      while (!signal.aborted) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        if (!value || value.byteLength === 0) continue;
-
-        const combined = new Uint8Array(buffer.length + value.length);
-        combined.set(buffer, 0);
-        combined.set(value, buffer.length);
-        buffer = combined;
-
-        // Extract all complete JPEG frames, keeping only the latest for decode
-        while (true) {
-          const soi = findMarker(buffer, 0xff, 0xd8, 0);
-          if (soi < 0) {
-            // Keep last byte in case 0xFF is split across chunks
-            buffer = buffer.length > 1 ? buffer.slice(buffer.length - 1) : buffer;
-            break;
-          }
-          const eoi = findMarker(buffer, 0xff, 0xd9, soi + 2);
-          if (eoi < 0) {
-            if (soi > 0) {
-              buffer = buffer.slice(soi);
-            } else if (buffer.length > MAX_BUFFER_BYTES) {
-              buffer = buffer.slice(buffer.length - 65536);
-            }
-            break;
-          }
-          pendingFrame = buffer.slice(soi, eoi + 2);
-          buffer = buffer.slice(eoi + 2);
-          decodeNext();
-        }
-      }
-
-      if (gotAnyFrame && !signal.aborted) {
-        // Stream ended cleanly after producing frames; don't fall through to fallback
-        return;
-      }
-    } catch {
-      if (signal.aborted) return;
-      /* try next candidate URL */
+  img.onload = () => {
+    if (entry.disposed) {
+      img.src = '';
+      img.remove();
+      return;
     }
-  }
+    entry.loaded = true;
+    entry.subscribers.forEach(sub => sub.onFrame(img));
+  };
 
-  if (!signal.aborted) {
-    entry.errored = true;
-    entry.subscribers.forEach(sub => sub.onError());
-  }
+  img.onerror = () => {
+    if (entry.disposed) return;
+    img.src = '';
+    img.remove();
+    if (entry.img === img) entry.img = null;
+    mountNativeMjpegImage(entry, candidateUrls, index + 1);
+  };
+
+  entry.img = img;
+  document.body.appendChild(img);
+  img.src = candidateUrls[index];
 }
 
 export function resolveDirectMjpegUrls(rawUrl: string): string[] {
@@ -227,12 +104,11 @@ export function resolveDirectMjpegUrls(rawUrl: string): string[] {
 
 export function acquireMjpegStream(
   urls: string[],
-  onFrame: (bitmap: ImageBitmap) => void,
+  onFrame: (source: HTMLImageElement | ImageBitmap) => void,
   onError: () => void
 ): () => void {
   const key = urls[0];
   let entry = activeStreams.get(key);
-
   const ipc = getElectronIpc();
 
   if (!entry) {
@@ -240,37 +116,36 @@ export function acquireMjpegStream(
       key,
       refCount: 0,
       subscribers: new Set(),
-      abortController: new AbortController(),
-      latestBitmap: null,
-      prevBitmap: null,
+      img: null,
+      loaded: false,
       errored: false,
-      nativeActive: false,
-      pendingNativeFrame: null,
-      decodingNative: false
+      disposed: false,
+      nativeActive: false
     };
     activeStreams.set(key, entry);
 
     if (ipc) {
-      ensureIpcListeners(ipc);
       entry.nativeActive = true;
       void ipc
         .invoke('mjpeg-start', { key, urls })
-        .then((res: { native?: boolean } | null) => {
+        .then((res: { native?: boolean; streamUrl?: string } | null) => {
           const current = activeStreams.get(key);
-          if (!current) return;
-          if (!res?.native) {
+          if (!current || current.disposed) return;
+          if (res?.native && res.streamUrl) {
+            mountNativeMjpegImage(current, [res.streamUrl, ...urls]);
+          } else {
             current.nativeActive = false;
-            void pumpMjpegStream(current, urls);
+            mountNativeMjpegImage(current, urls);
           }
         })
         .catch(() => {
           const current = activeStreams.get(key);
-          if (!current) return;
+          if (!current || current.disposed) return;
           current.nativeActive = false;
-          void pumpMjpegStream(current, urls);
+          mountNativeMjpegImage(current, urls);
         });
     } else {
-      void pumpMjpegStream(entry, urls);
+      mountNativeMjpegImage(entry, urls);
     }
   }
 
@@ -278,8 +153,8 @@ export function acquireMjpegStream(
   entry.refCount += 1;
   entry.subscribers.add(sub);
 
-  if (entry.latestBitmap) {
-    onFrame(entry.latestBitmap);
+  if (entry.loaded && entry.img) {
+    onFrame(entry.img);
   } else if (entry.errored) {
     onError();
   }
@@ -290,16 +165,17 @@ export function acquireMjpegStream(
     current.subscribers.delete(sub);
     current.refCount -= 1;
     if (current.refCount <= 0) {
-      current.abortController.abort();
+      current.disposed = true;
+      if (current.img) {
+        current.img.onload = null;
+        current.img.onerror = null;
+        current.img.src = '';
+        current.img.remove();
+        current.img = null;
+      }
       if (current.nativeActive && ipc) {
         current.nativeActive = false;
         ipc.send('mjpeg-stop', { key });
-      }
-      if (current.prevBitmap && current.prevBitmap !== current.latestBitmap) {
-        current.prevBitmap.close();
-      }
-      if (current.latestBitmap) {
-        current.latestBitmap.close();
       }
       activeStreams.delete(key);
     }

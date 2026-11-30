@@ -37,12 +37,15 @@
         "portable"
       ],
       "sign": null,
-      "signAndEditExecutable": false,
+      "signAndEditExecutable": true,
       "signDlls": false
     },
     "nsis": {
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
+      "installerIcon": "public/icon.ico",
+      "uninstallerIcon": "public/icon.ico",
+      "installerHeaderIcon": "public/icon.ico",
       "shortcutName": "Live Psalms",
       "uninstallDisplayName": "Live Psalms",
       "artifactName": "LivePsalms-Setup.exe"

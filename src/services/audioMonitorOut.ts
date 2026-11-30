@@ -3,6 +3,8 @@
  * the operator can hear what is going to air.
  */
 
+import { rawAudioConstraints } from './audioConstraints';
+
 export interface MonitorSettings {
   enabled: boolean;
   outputDeviceId: string;
@@ -42,28 +44,32 @@ class AudioOutputMonitor {
   private gain: GainNode | null = null;
   private signature = '';
 
-  async apply(settings: MonitorSettings, inputDeviceId: string) {
+  async apply(settings: MonitorSettings, inputDeviceId: string, inputGain = 1, inputMuted = false) {
     if (!settings.enabled) {
       this.stop();
       return;
     }
+    const effectiveGain = inputMuted ? 0 : Math.max(0, settings.volume * inputGain);
     const signature = `${inputDeviceId}|${settings.outputDeviceId}`;
     if (this.context && this.signature === signature) {
-      if (this.gain) this.gain.gain.value = settings.volume;
+      if (this.gain) {
+        this.gain.gain.setTargetAtTime(effectiveGain, this.context.currentTime, 0.015);
+      }
       return;
     }
     this.stop();
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
-        audio: inputDeviceId ? { deviceId: { exact: inputDeviceId } } : true
+        audio: rawAudioConstraints(inputDeviceId || undefined),
+        video: false
       });
-      const context = new AudioContext();
+      const context = new AudioContext({ sampleRate: 48000 });
       if (typeof (context as unknown as { setSinkId?: (id: string) => Promise<void> }).setSinkId === 'function' && settings.outputDeviceId) {
         await (context as unknown as { setSinkId: (id: string) => Promise<void> }).setSinkId(settings.outputDeviceId);
       }
       const source = context.createMediaStreamSource(stream);
       const gain = context.createGain();
-      gain.gain.value = settings.volume;
+      gain.gain.value = effectiveGain;
       source.connect(gain);
       gain.connect(context.destination);
       if (context.state === 'suspended') void context.resume();

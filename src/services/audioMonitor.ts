@@ -8,6 +8,8 @@
  * source takes over the element's own playback path.
  */
 
+import { rawAudioConstraints } from './audioConstraints';
+
 export type AudioSource = 'device' | 'program' | 'silent';
 
 export interface AudioSettings {
@@ -46,14 +48,13 @@ const SILENT_LEVELS: AudioLevels = {
   connected: true
 };
 
-const rmsToNormalised = (rms: number): number => {
-  if (rms <= 0.0005) return 0;
-  const db = 20 * Math.log10(rms);
-  return Math.min(1, Math.max(0, (db + 60) / 60));
-};
+const FLOOR_LINEAR = 0.001; // -60 dBFS
 
-const toDb = (value: number): number =>
-  value <= 0 ? -60 : Math.round(20 * Math.log10(value) * 10) / 10;
+const toDb = (linear: number): number => {
+  if (linear <= FLOOR_LINEAR) return -60;
+  const db = 20 * Math.log10(Math.min(1, linear));
+  return Math.max(-60, Math.min(0, Math.round(db * 10) / 10));
+};
 
 class AudioMonitor {
   private settings: AudioSettings = this.loadSettings();
@@ -102,14 +103,27 @@ class AudioMonitor {
   }
 
   updateSettings(patch: Partial<AudioSettings>) {
-    this.settings = { ...this.settings, ...patch };
+    const prev = this.settings;
+    const nextGain =
+      typeof patch.gain === 'number' && Number.isFinite(patch.gain)
+        ? Math.min(2, Math.max(0, patch.gain))
+        : prev.gain;
+    this.settings = { ...prev, ...patch, gain: nextGain };
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(this.settings));
     } catch {
       /* storage may be unavailable */
     }
     this.settingsListeners.forEach(listener => listener(this.getSettings()));
-    if (this.levelListeners.size > 0) void this.rebuild();
+
+    const sourceChanged =
+      prev.source !== this.settings.source || prev.deviceId !== this.settings.deviceId;
+    if (!sourceChanged && this.gainNode && this.context) {
+      const targetGain = this.settings.muted ? 0 : this.settings.gain;
+      this.gainNode.gain.setTargetAtTime(targetGain, this.context.currentTime, 0.015);
+      return;
+    }
+    if (this.levelListeners.size > 0 || this.retainCount > 0) void this.rebuild();
   }
 
   subscribeSettings(listener: (settings: AudioSettings) => void): () => void {
@@ -210,20 +224,28 @@ class AudioMonitor {
     this.analyserLeft.getFloatTimeDomainData(leftData);
     this.analyserRight.getFloatTimeDomainData(rightData);
 
-    const rms = (data: Float32Array) => {
+    const measure = (data: Float32Array) => {
       let sum = 0;
-      for (let i = 0; i < data.length; i += 1) sum += data[i] * data[i];
-      return Math.sqrt(sum / data.length);
+      let maxAbs = 0;
+      for (let i = 0; i < data.length; i += 1) {
+        const s = data[i];
+        const abs = s < 0 ? -s : s;
+        if (abs > maxAbs) maxAbs = abs;
+        sum += s * s;
+      }
+      return { rms: Math.sqrt(sum / data.length), peak: maxAbs };
     };
 
-    const rawLeft = rms(leftData);
-    const rawRight = rms(rightData);
-    const left = rmsToNormalised(rawLeft);
+    const leftMeas = measure(leftData);
+    const rightMeas = measure(rightData);
+    const left = Math.min(1, leftMeas.rms);
     // Most microphones are mono (1 channel), so channel 1 of a 2-channel splitter is 0;
     // mirror channel 0 when channel 1 is empty so both stereo meter bars animate.
-    const right = rawRight <= 0.0001 && rawLeft > 0.0001 ? left : rmsToNormalised(rawRight);
-    const instant = Math.max(left, right);
-    this.peak = Math.max(instant, this.peak * 0.92);
+    const isMono = rightMeas.peak <= 0.0001 && leftMeas.peak > 0.0001;
+    const right = isMono ? left : Math.min(1, rightMeas.rms);
+    const instantPeak = Math.min(1, isMono ? leftMeas.peak : Math.max(leftMeas.peak, rightMeas.peak));
+    this.peak = Math.max(instantPeak, this.peak * 0.92);
+    if (this.peak < FLOOR_LINEAR) this.peak = 0;
 
     this.broadcast({
       left,
@@ -291,12 +313,15 @@ class AudioMonitor {
         let stream: MediaStream;
         try {
           stream = await navigator.mediaDevices.getUserMedia({
-            audio: this.settings.deviceId ? { deviceId: { exact: this.settings.deviceId } } : true,
+            audio: rawAudioConstraints(this.settings.deviceId || undefined),
             video: false
           });
         } catch (err) {
           if (this.settings.deviceId) {
-            stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+            stream = await navigator.mediaDevices.getUserMedia({
+              audio: rawAudioConstraints(),
+              video: false
+            });
           } else {
             throw err;
           }

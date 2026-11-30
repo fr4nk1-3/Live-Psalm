@@ -41,15 +41,22 @@ export async function listDesktopSources(kind: 'screen' | 'window' | 'all' = 'al
 }
 
 export async function captureDesktop(sourceId: string): Promise<MediaStream> {
-  return navigator.mediaDevices.getUserMedia({
-    audio: false,
-    video: {
-      mandatory: {
-        chromeMediaSource: 'desktop',
-        chromeMediaSourceId: sourceId
-      }
-    } as unknown as MediaTrackConstraints
-  });
+  if (sourceId === 'wayland-picker') {
+    return navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+  }
+  try {
+    return await navigator.mediaDevices.getUserMedia({
+      audio: false,
+      video: {
+        mandatory: {
+          chromeMediaSource: 'desktop',
+          chromeMediaSourceId: sourceId
+        }
+      } as unknown as MediaTrackConstraints
+    });
+  } catch {
+    return navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+  }
 }
 
 export async function listVideoDevices(): Promise<MediaDeviceInfo[]> {

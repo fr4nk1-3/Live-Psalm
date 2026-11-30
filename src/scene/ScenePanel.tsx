@@ -15,6 +15,7 @@ import { defaultScenes } from './presets';
 import { getActiveScene, sceneLibrary, useSceneLibrary } from './store';
 import { SceneDocument } from './types';
 import { SceneEditor } from './SceneEditor';
+import { SavedVideoInput, selectVideoInputAsScene, useVideoInputs } from './videoInputs';
 import type { MediaAsset, Slide, Theme } from '../types/presentation';
 
 interface ScenePanelProps {
@@ -32,12 +33,47 @@ interface ScenePanelProps {
  */
 export const ScenePanel: React.FC<ScenePanelProps> = ({ className, slide, theme, mediaList = [], onPreviewScene }) => {
   const library = useSceneLibrary();
+  const savedInputs = useVideoInputs();
   const [renamingId, setRenamingId] = React.useState<string | null>(null);
   const [draftName, setDraftName] = React.useState('');
   const [dragId, setDragId] = React.useState<string | null>(null);
   const [editingId, setEditingId] = React.useState<string | null>(null);
   const activeScene = getActiveScene(library);
   const previewScene = library.scenes.find(scene => scene.id === library.previewSceneId) || library.scenes[0];
+
+  // Combine saved video inputs from Settings -> Input & Output with any video sources already in scenes
+  const availableVideoInputs = React.useMemo<SavedVideoInput[]>(() => {
+    const map = new Map<string, SavedVideoInput>();
+    for (const input of savedInputs) {
+      const sig = `${input.kind}|${input.deviceId || ''}|${input.url || ''}|${input.name}`;
+      map.set(sig, input);
+    }
+    for (const sc of library.scenes) {
+      for (const el of sc.elements) {
+        if (
+          el.type === 'camera' ||
+          el.type === 'videoDevice' ||
+          el.type === 'browser' ||
+          el.type === 'display' ||
+          el.type === 'window'
+        ) {
+          const deviceId = 'deviceId' in el ? el.deviceId : undefined;
+          const url = 'url' in el ? el.url : undefined;
+          const sig = `${el.type}|${deviceId || ''}|${url || ''}|${el.name}`;
+          if (!map.has(sig)) {
+            map.set(sig, {
+              id: `from-${el.id}`,
+              name: el.name,
+              kind: el.type,
+              deviceId,
+              url
+            });
+          }
+        }
+      }
+    }
+    return Array.from(map.values());
+  }, [savedInputs, library.scenes]);
 
   const beginRename = (scene: SceneDocument) => {
     setRenamingId(scene.id);
@@ -62,6 +98,42 @@ export const ScenePanel: React.FC<ScenePanelProps> = ({ className, slide, theme,
           <Button size="xs" variant="secondary" onClick={takePreview} title="Send the preview scene to programme">
             Take {previewScene ? `“${previewScene.name}”` : ''}
           </Button>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button size="xs" variant="outline" title="Select a configured camera, IP Webcam, or capture input as a scene">
+                Video inputs{availableVideoInputs.length > 0 ? ` (${availableVideoInputs.length})` : ''}
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-64">
+              <DropdownMenuLabel>Select video input as scene</DropdownMenuLabel>
+              {availableVideoInputs.length === 0 ? (
+                <div className="px-2 py-1.5 text-2xs text-muted-foreground">
+                  No video inputs configured yet. Add cameras or IP Webcam URLs in Settings → Input &amp; Output.
+                </div>
+              ) : (
+                availableVideoInputs.map(input => (
+                  <DropdownMenuItem
+                    key={input.id}
+                    onSelect={() => {
+                      selectVideoInputAsScene(input, false);
+                      onPreviewScene?.();
+                    }}
+                  >
+                    <span className="truncate">{input.name}</span>
+                    <span className="ml-auto pl-2 text-2xs text-muted-foreground">
+                      {input.kind === 'browser'
+                        ? 'IP Cam'
+                        : input.kind === 'camera'
+                        ? 'Cam'
+                        : input.kind === 'videoDevice'
+                        ? 'Capture'
+                        : input.kind}
+                    </span>
+                  </DropdownMenuItem>
+                ))
+              )}
+            </DropdownMenuContent>
+          </DropdownMenu>
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button size="xs" variant="ghost">

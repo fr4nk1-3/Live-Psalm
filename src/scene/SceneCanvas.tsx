@@ -8,6 +8,7 @@ import { acquireStream, releaseStream } from './sourceStreams';
 import { acquireMjpegStream, resolveDirectMjpegUrls } from './mjpegStreams';
 import { useSceneLibrary } from './store';
 import { setSceneAudioTracks } from './sceneAudio';
+import { rawAudioConstraints } from '../services/audioConstraints';
 import { loadAssetUrls, resolveSource } from './assetUrls';
 
 interface SceneCanvasProps {
@@ -238,10 +239,18 @@ export const SceneCanvas: React.FC<SceneCanvasProps> = ({
       for (const element of audioElements) {
         if (element.type !== 'audioInput') continue;
         try {
-          const stream = await navigator.mediaDevices.getUserMedia({
-            audio: element.deviceId ? { deviceId: { exact: element.deviceId } } : true,
-            video: false
-          });
+          let stream: MediaStream;
+          try {
+            stream = await navigator.mediaDevices.getUserMedia({
+              audio: rawAudioConstraints(element.deviceId || undefined),
+              video: false
+            });
+          } catch {
+            stream = await navigator.mediaDevices.getUserMedia({
+              audio: rawAudioConstraints(),
+              video: false
+            });
+          }
           if (cancelled) {
             stream.getTracks().forEach(track => track.stop());
             continue;

@@ -23,6 +23,7 @@ import { getActiveScene, useSceneLibrary } from '../scene/store';
 import { getSceneAudioTracks } from '../scene/sceneAudio';
 import { WebCodecsStreamer } from '../services/webcodecsStreamer';
 import { audioOutputMonitor, loadMonitorSettings, saveMonitorSettings, MonitorSettings } from '../services/audioMonitorOut';
+import { rawAudioConstraints } from '../services/audioConstraints';
 import { getSceneCanvas } from '../services/sceneCanvas';
 import type { Slide, Theme } from '../types/presentation';
 
@@ -142,8 +143,8 @@ export const StreamingModal: React.FC<StreamingModalProps> = ({
 
   React.useEffect(() => {
     if (!isOpen) return;
-    void audioOutputMonitor.apply(monitor, audio.deviceId);
-  }, [isOpen, monitor, audio.deviceId]);
+    void audioOutputMonitor.apply(monitor, audio.deviceId, audio.gain, audio.muted);
+  }, [isOpen, monitor, audio.deviceId, audio.gain, audio.muted]);
   React.useEffect(() => () => audioOutputMonitor.stop(), []);
 
   const sceneLibrary = useSceneLibrary();
@@ -153,6 +154,18 @@ export const StreamingModal: React.FC<StreamingModalProps> = ({
   const localRecRecorderRef = useRef<MediaRecorder | null>(null);
   const sceneStreamRef = useRef<MediaStream | null>(null);
   const micStreamRef = useRef<MediaStream | null>(null);
+  const streamAudioCtxRef = useRef<AudioContext | null>(null);
+  const streamGainRef = useRef<GainNode | null>(null);
+
+  React.useEffect(() => {
+    if (streamGainRef.current && streamAudioCtxRef.current) {
+      streamGainRef.current.gain.setTargetAtTime(
+        audio.muted ? 0 : audio.gain,
+        streamAudioCtxRef.current.currentTime,
+        0.015
+      );
+    }
+  }, [audio.gain, audio.muted]);
   const streamerRef = useRef<WebCodecsStreamer | null>(null);
   const framePumpRef = useRef<number | null>(null);
   const reconnectAttemptRef = useRef(0);
@@ -183,6 +196,9 @@ export const StreamingModal: React.FC<StreamingModalProps> = ({
     sceneStreamRef.current = null;
     micStreamRef.current?.getTracks().forEach(track => track.stop());
     micStreamRef.current = null;
+    void streamAudioCtxRef.current?.close().catch(() => {});
+    streamAudioCtxRef.current = null;
+    streamGainRef.current = null;
   };
 
   // Listen to the input only while this dialog is open, so nothing is captured
@@ -433,10 +449,22 @@ export const StreamingModal: React.FC<StreamingModalProps> = ({
       } else if (audio.source === 'device' && !audio.muted) {
         try {
           const mic = await navigator.mediaDevices.getUserMedia({
-            audio: audio.deviceId ? { deviceId: { exact: audio.deviceId } } : true
+            audio: rawAudioConstraints(audio.deviceId || undefined),
+            video: false
           });
           micStreamRef.current = mic;
-          audioTrack = mic.getAudioTracks()[0] || null;
+          const ctx = new AudioContext({ sampleRate: 48000 });
+          const src = ctx.createMediaStreamSource(mic);
+          const gain = ctx.createGain();
+          gain.gain.value = audio.muted ? 0 : audio.gain;
+          const dest = ctx.createMediaStreamDestination();
+          dest.channelCount = 2;
+          src.connect(gain);
+          gain.connect(dest);
+          if (ctx.state === 'suspended') void ctx.resume();
+          streamAudioCtxRef.current = ctx;
+          streamGainRef.current = gain;
+          audioTrack = dest.stream.getAudioTracks()[0] || mic.getAudioTracks()[0] || null;
         } catch {
           setStreamLog(prev => [...prev, 'Microphone unavailable; streaming video only.']);
         }
@@ -518,7 +546,7 @@ export const StreamingModal: React.FC<StreamingModalProps> = ({
         return;
       }
 
-      void audioOutputMonitor.apply(monitor, audio.deviceId);
+      void audioOutputMonitor.apply(monitor, audio.deviceId, audio.gain, audio.muted);
       const sceneStream = canvas.captureStream(quality.fps);
       sceneStreamRef.current = sceneStream;
       const tracks: MediaStreamTrack[] = [...sceneStream.getVideoTracks()];
@@ -530,7 +558,10 @@ export const StreamingModal: React.FC<StreamingModalProps> = ({
 
       if (audio.source === 'device' && sceneAudio.length === 0) {
         const micRequest = navigator.mediaDevices
-          .getUserMedia({ audio: audio.deviceId ? { deviceId: { exact: audio.deviceId } } : true })
+          .getUserMedia({
+            audio: rawAudioConstraints(audio.deviceId || undefined),
+            video: false
+          })
           .catch(() => null);
         const mic = await Promise.race([
           micRequest,
@@ -538,7 +569,18 @@ export const StreamingModal: React.FC<StreamingModalProps> = ({
         ]);
         if (mic) {
           micStreamRef.current = mic;
-          if (!audio.muted) tracks.push(...mic.getAudioTracks());
+          const ctx = new AudioContext({ sampleRate: 48000 });
+          const src = ctx.createMediaStreamSource(mic);
+          const gain = ctx.createGain();
+          gain.gain.value = audio.muted ? 0 : audio.gain;
+          const dest = ctx.createMediaStreamDestination();
+          dest.channelCount = 2;
+          src.connect(gain);
+          gain.connect(dest);
+          if (ctx.state === 'suspended') void ctx.resume();
+          streamAudioCtxRef.current = ctx;
+          streamGainRef.current = gain;
+          tracks.push(...dest.stream.getAudioTracks());
         } else {
           micRequest.then(late => late?.getTracks().forEach(track => track.stop())).catch(() => {});
           setStreamLog(prev => [...prev, '⚠ Starting without microphone audio.']);
@@ -568,7 +610,7 @@ export const StreamingModal: React.FC<StreamingModalProps> = ({
           isReencode && preferredCodec === 'h264'
             ? Math.min(10_000_000, Math.max(4_000_000, streamBitrate * 1000))
             : streamBitrate * 1000,
-        ...(hasAudio ? { audioBitsPerSecond: 160000 } : {})
+        ...(hasAudio ? { audioBitsPerSecond: 192000 } : {})
       });
       let sentFirstChunk = false;
       recorder.ondataavailable = async event => {
