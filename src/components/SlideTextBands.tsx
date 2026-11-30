@@ -2,6 +2,7 @@ import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Slide, Theme } from '../types/presentation';
 import { useAutoFitFontSize } from '../utils/useAutoFitFontSize';
 import { getOutputFontSize } from '../utils/fontSize';
+import { StorageService } from '../services/storage';
 import { withAlpha } from '../lib/utils';
 
 /**
@@ -84,9 +85,31 @@ export const SlideTextBands: React.FC<{
   );
 
   const accent = theme.accentColor || '#ffffff';
+
+  // Scripture slides carry the reference in the top band, so the bottom band
+  // shows only the translation (e.g. "New King James Version (NKJV)") instead
+  // of repeating "Numbers 15:1 (…)". A subtitle the operator typed by hand is
+  // left alone.
+  const translationLabel = useMemo(() => {
+    const id = slide?.bibleMeta?.translationId;
+    if (!id) return '';
+    const preloaded = StorageService.getPreloadedManifestList().find(entry => entry.id === id);
+    if (preloaded) return `${preloaded.name} (${preloaded.abbreviation})`;
+    const custom = StorageService.getAvailableTranslations().find(entry => entry.id === id);
+    if (custom) return custom.name;
+    return StorageService.getTranslationAbbreviation(id);
+  }, [slide?.bibleMeta?.translationId]);
+
+  const rawBottom = slide?.subtitle || '';
+  const referencePrefix = slide?.bibleMeta
+    ? `${slide.bibleMeta.book} ${slide.bibleMeta.chapter}:${slide.bibleMeta.verse}`
+    : '';
+  const bottomRepeatsReference =
+    !!referencePrefix && rawBottom.trim().toUpperCase().startsWith(referencePrefix.toUpperCase());
   const bottomText =
-    slide?.subtitle ||
-    (slide?.bibleMeta ? `${slide.bibleMeta.book} ${slide.bibleMeta.chapter}:${slide.bibleMeta.verse}` : '');
+    slide?.bibleMeta && (!rawBottom.trim() || bottomRepeatsReference)
+      ? translationLabel
+      : rawBottom;
 
   if (isPureMediaSlide) {
     // Keep the measured root in the tree so the observer stays attached; the

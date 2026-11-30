@@ -2281,6 +2281,10 @@ export const App: React.FC = () => {
             setLiveItemId(activeItemId);
             recordLastViewedSlide(activeItemId, processed, activeItem?.title);
           }}
+          onPreviewSlide={(slide) => {
+            const processed = slide?.sectionLabel === 'Scripture' ? applyBibleBgToSlides([slide])[0] : slide;
+            setPreviewSlide(processed);
+          }}
           activeLowerThirdText={activeLowerThirdText}
           onClearLowerThirdAnnouncement={handleClearLowerThirdAnnouncement}
           onTriggerLowerThirdAnnouncement={handleTriggerLowerThirdAnnouncement}

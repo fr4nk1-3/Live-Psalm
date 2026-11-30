@@ -116,6 +116,8 @@ interface LibraryTabsProps {
   onSetGlobalVideoBackground?: (media: MediaAsset) => void;
   onSelectTheme: (themeId: string) => void;
   onGoLiveWithSlide: (slide: any) => void;
+  /** Load a scripture verse into Preview without taking it to air */
+  onPreviewSlide?: (slide: any) => void;
   activeLowerThirdText?: {
     id?: string;
     title?: string;
@@ -164,6 +166,7 @@ export const LibraryTabs: React.FC<LibraryTabsProps> = ({
   onSetGlobalVideoBackground,
   onSelectTheme,
   onGoLiveWithSlide,
+  onPreviewSlide,
   activeLowerThirdText = null,
   onClearLowerThirdAnnouncement,
   onTriggerLowerThirdAnnouncement,
@@ -934,7 +937,17 @@ export const LibraryTabs: React.FC<LibraryTabsProps> = ({
                     return (
                       <div
                         key={idx}
-                        className="group flex items-start gap-2 px-1 py-1.5 transition-colors hover:bg-accent/60"
+                        role="button"
+                        tabIndex={0}
+                        title={`Preview ${res.formattedRef}`}
+                        onClick={() => onPreviewSlide?.(resultSlide)}
+                        onKeyDown={event => {
+                          if (event.key === 'Enter' || event.key === ' ') {
+                            event.preventDefault();
+                            onPreviewSlide?.(resultSlide);
+                          }
+                        }}
+                        className="group flex cursor-pointer items-start gap-2 px-1 py-1.5 transition-colors hover:bg-accent/60"
                       >
                         <div className="min-w-0 flex-1">
                           <div className="truncate text-xs font-medium">{res.formattedRef}</div>
@@ -945,7 +958,10 @@ export const LibraryTabs: React.FC<LibraryTabsProps> = ({
                             size="xs"
                             variant="ghost"
                             className="h-6 px-1.5"
-                            onClick={() => onGoLiveWithSlide(resultSlide)}
+                            onClick={event => {
+                              event.stopPropagation();
+                              onGoLiveWithSlide(resultSlide);
+                            }}
                           >
                             Take live
                           </Button>
