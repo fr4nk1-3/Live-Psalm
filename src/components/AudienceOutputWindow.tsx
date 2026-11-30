@@ -7,6 +7,8 @@ import { SlideTextBands } from './SlideTextBands';
 import { useAutoFitFontSize } from '../utils/useAutoFitFontSize';
 import { FullscreenVideoPlayer } from './FullscreenVideoPlayer';
 import { AudienceCameraLayer } from './AudienceCameraLayer';
+import { SceneCanvas } from '../scene/SceneCanvas';
+import { getActiveScene, useSceneLibrary } from '../scene/store';
 
 function isVideoUrl(url?: string | null, bgType?: Slide['backgroundType']): boolean {
   if (!url) return false;
@@ -96,6 +98,11 @@ export const AudienceOutputWindow: React.FC = () => {
   const [audienceMinFontSize, setAudienceMinFontSize] = useState<number>(() => {
     return Math.max(100, StorageService.getSettings().audienceMinFontSize ?? 100);
   });
+  const [audienceShowBroadcast, setAudienceShowBroadcast] = useState<boolean>(() => {
+    return Boolean(StorageService.getSettings().audienceShowBroadcast);
+  });
+  const sceneLib = useSceneLibrary();
+  const activeBroadcastScene = getActiveScene(sceneLib);
 
   // ── Fullscreen video state ──
   // fullscreenVideoUrl is set when a pure-video slide goes live (no text)
@@ -296,6 +303,9 @@ export const AudienceOutputWindow: React.FC = () => {
       if (payload.type === 'APP_SETTINGS_UPDATE' && payload.appSettings) {
         setAudienceViewMode(payload.appSettings.audienceViewMode || 'near');
         setAudienceMinFontSize(Math.max(100, payload.appSettings.audienceMinFontSize ?? 100));
+        if (typeof payload.appSettings.audienceShowBroadcast === 'boolean') {
+          setAudienceShowBroadcast(payload.appSettings.audienceShowBroadcast);
+        }
       }
       if (payload.type === 'COUNTDOWN_UPDATE') {
         setCountdownState(prev => ({
@@ -332,6 +342,7 @@ export const AudienceOutputWindow: React.FC = () => {
           const parsed = e.newValue ? JSON.parse(e.newValue) : null;
           setAudienceViewMode(parsed?.audienceViewMode || 'near');
           setAudienceMinFontSize(Math.max(100, parsed?.audienceMinFontSize ?? 100));
+          setAudienceShowBroadcast(Boolean(parsed?.audienceShowBroadcast));
         } catch (err) {}
       }
     };
@@ -340,6 +351,9 @@ export const AudienceOutputWindow: React.FC = () => {
       if (detail) {
         setAudienceViewMode(detail.audienceViewMode || 'near');
         setAudienceMinFontSize(Math.max(100, detail.audienceMinFontSize ?? 100));
+        if (typeof detail.audienceShowBroadcast === 'boolean') {
+          setAudienceShowBroadcast(detail.audienceShowBroadcast);
+        }
       }
     };
     window.addEventListener('storage', handleStorage);
@@ -618,6 +632,18 @@ export const AudienceOutputWindow: React.FC = () => {
               />
             );
           })()}
+
+          {/* ── LIVESTREAM / BROADCAST SCENE ROUTE TO AUDIENCE ── */}
+          {audienceShowBroadcast && activeBroadcastScene && (
+            <div className="absolute inset-0 z-[25] bg-black">
+              <SceneCanvas
+                scene={activeBroadcastScene}
+                slide={liveSlide}
+                theme={theme}
+                className="h-full w-full"
+              />
+            </div>
+          )}
 
           {/* ── FULL-SLIDE COUNTDOWN MODE ── */}
           {showFullSlideCountdown && (

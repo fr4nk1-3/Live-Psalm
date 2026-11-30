@@ -283,6 +283,8 @@ export interface AppSettings {
   showVerseNumbers?: boolean;
   autoLaunchAudience?: boolean;
   broadcastMultiviewEnabled?: boolean;
+  /** When true, routes the live Broadcast Scene (livestream feed) to the Audience screen. */
+  audienceShowBroadcast?: boolean;
   audienceMinFontSize?: number;
   uiTheme?: 'system' | 'light' | 'dark';
   slideTranslationBehavior?: 'single_slide_revert' | 'single_slide_keep' | 'entire_chapter';

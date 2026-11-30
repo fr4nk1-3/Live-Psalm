@@ -56,6 +56,16 @@ class SceneLibraryStore {
   private library: SceneLibrary = loadLibrary();
   private listeners = new Set<Listener>();
 
+  constructor() {
+    if (typeof window !== 'undefined') {
+      window.addEventListener('storage', (event) => {
+        if (event.key === STORAGE_KEY) {
+          this.commit(loadLibrary(), false);
+        }
+      });
+    }
+  }
+
   get(): SceneLibrary {
     return this.library;
   }
