@@ -36,10 +36,13 @@ export type BroadcastMessageType =
   | 'MEDIA_CMD_STOP'
   // ── Output → Management: status feedback ──
   /** Output window reports current playback state */
-  | 'MEDIA_STATUS';
+  | 'MEDIA_STATUS'
+  | 'CAMERA_RELAY_REQUEST'
+  | 'CAMERA_RELAY_FRAME';
 
 export interface BroadcastPayload {
   type: BroadcastMessageType;
+  cameraFrameDataUrl?: string;
   liveSlide?: Slide | null;
   previewSlide?: Slide | null;
   theme?: Theme;
@@ -149,8 +152,13 @@ export class BroadcastService {
       console.error('Error broadcasting payload:', e);
     }
 
+    const isHighFreq =
+      stampedPayload.type === 'MEDIA_STATUS' ||
+      stampedPayload.type === 'CAMERA_RELAY_FRAME' ||
+      stampedPayload.type === 'CAMERA_RELAY_REQUEST';
+
     // Also mirror non-high-frequency commands to localStorage so same-origin popup windows always receive them
-    if (stampedPayload.type !== 'MEDIA_STATUS') {
+    if (!isHighFreq) {
       try {
         localStorage.setItem('live_psalms_last_broadcast_v1', JSON.stringify(stampedPayload));
       } catch (e) {}
@@ -161,7 +169,7 @@ export class BroadcastService {
       try {
         ipc.send('broadcast-payload', stampedPayload);
       } catch (e) {}
-    } else if (typeof window !== 'undefined' && typeof fetch === 'function') {
+    } else if (!isHighFreq && typeof window !== 'undefined' && typeof fetch === 'function') {
       fetch('/api/broadcast', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -258,27 +266,67 @@ export class BroadcastService {
     }
   }
 
-  private static getBrowserDisplayFeatures(outputType: 'audience' | 'stage' | 'led'): string {
-    const displayId = this.getMappedDisplayId(outputType);
+  private static getBrowserTargetBounds(outputType: 'audience' | 'stage' | 'led', overrideDisplayId?: string): { x: number; y: number; width: number; height: number } | null {
+    const displayId = overrideDisplayId || this.getMappedDisplayId(outputType);
     try {
       const raw = localStorage.getItem('live_psalms_detected_displays_v1');
-      if (raw && displayId && displayId !== 'auto') {
+      if (raw) {
         const list = JSON.parse(raw);
-        const match = Array.isArray(list) ? list.find((d: any) => String(d.id) === String(displayId)) : null;
-        if (match?.bounds) {
-          const b = match.bounds;
-          return `width=${b.width || 1920},height=${b.height || 1080},left=${b.x || 0},top=${b.y || 0},menubar=no,toolbar=no,location=no,status=no,scrollbars=no,resizable=yes,fullscreen=yes`;
+        if (Array.isArray(list) && list.length > 0) {
+          let match: any = null;
+          if (displayId && displayId !== 'auto') {
+            match = list.find((d: any) => String(d.id) === String(displayId));
+          }
+          if (!match) {
+            const externals = list.filter((d: any) => !d.isPrimary && !d.primary);
+            const idx = outputType === 'audience' ? 0 : outputType === 'stage' ? 1 : 2;
+            match = externals[idx] || externals[0] || list[0];
+          }
+          if (match?.bounds) {
+            return {
+              x: Number(match.bounds.x) || 0,
+              y: Number(match.bounds.y) || 0,
+              width: Number(match.bounds.width) || 1920,
+              height: Number(match.bounds.height) || 1080
+            };
+          }
         }
       }
     } catch {}
-    return 'width=1920,height=1080,left=0,top=0,menubar=no,toolbar=no,location=no,status=no,scrollbars=no,resizable=yes,fullscreen=yes';
+    return null;
+  }
+
+  private static getBrowserDisplayFeatures(outputType: 'audience' | 'stage' | 'led'): string {
+    const b = this.getBrowserTargetBounds(outputType);
+    if (b) {
+      return `popup=yes,width=${b.width},height=${b.height},left=${b.x},top=${b.y},menubar=no,toolbar=no,location=no,status=no,scrollbars=no,resizable=yes`;
+    }
+    return 'popup=yes,width=1920,height=1080,left=0,top=0,menubar=no,toolbar=no,location=no,status=no,scrollbars=no,resizable=yes';
+  }
+
+  private static positionBrowserWindow(win: Window | null, outputType: 'audience' | 'stage' | 'led', overrideDisplayId?: string) {
+    if (!win || win.closed) return;
+    const b = this.getBrowserTargetBounds(outputType, overrideDisplayId);
+    if (!b) return;
+    const applyPos = () => {
+      if (win.closed) return;
+      try {
+        win.moveTo(b.x, b.y);
+        win.resizeTo(b.width, b.height);
+      } catch {}
+    };
+    applyPos();
+    setTimeout(applyPos, 150);
   }
 
   public static moveOutputToDisplay(outputType: 'audience' | 'stage' | 'led', displayId: string) {
     const ipc = getElectronIpc();
     if (ipc) {
       ipc.send('move-output-window', { outputType, displayId });
+      return;
     }
+    const win = outputType === 'audience' ? this.audienceWindow : outputType === 'stage' ? this.stageWindow : this.ledWindow;
+    this.positionBrowserWindow(win, outputType, displayId);
   }
 
   // Launch or toggle Audience Output popout window
@@ -301,6 +349,7 @@ export class BroadcastService {
       'LivePsalmsAudienceOutput',
       this.getBrowserDisplayFeatures('audience')
     );
+    this.positionBrowserWindow(this.audienceWindow, 'audience');
   }
 
   public static closeAudienceWindow() {
@@ -345,6 +394,7 @@ export class BroadcastService {
       'LivePsalmsStageDisplay',
       this.getBrowserDisplayFeatures('stage')
     );
+    this.positionBrowserWindow(this.stageWindow, 'stage');
   }
 
   public static closeStageWindow() {
@@ -389,6 +439,7 @@ export class BroadcastService {
       'LivePsalmsLedOutput',
       this.getBrowserDisplayFeatures('led')
     );
+    this.positionBrowserWindow(this.ledWindow, 'led');
   }
 
   public static closeLedWindow() {

@@ -4,6 +4,10 @@ import { StorageService, CustomBibleTranslation } from '../services/storage';
 import { BroadcastService } from '../services/broadcast';
 import { AppSettings, ChurchProfile, ProjectorLayout } from '../types/presentation';
 import { ImporterService } from '../services/importer';
+import { AudioMeterRow } from './AudioMeter';
+import { useAudioLevels, useAudioSettings } from '../hooks/useAudio';
+import { audioMonitor, type AudioSource } from '../services/audioMonitor';
+import { audioOutputMonitor, loadMonitorSettings, saveMonitorSettings, MonitorSettings } from '../services/audioMonitorOut';
 import { cn } from '../lib/utils';
 import { Button } from './ui/button';
 import { Input } from './ui/input';
@@ -42,7 +46,7 @@ interface SettingsModalProps {
   onResetDefaults: () => void;
 }
 
-type SettingsTab = 'profile' | 'projection' | 'api' | 'obs' | 'shortcuts' | 'backup';
+type SettingsTab = 'profile' | 'projection' | 'io' | 'api' | 'obs' | 'shortcuts' | 'backup';
 
 const OUTPUT_ROWS = [
   { key: 'audience' as const, label: 'Audience output' },
@@ -85,6 +89,52 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [copiedKey, setCopiedKey] = useState<string>('');
   const [backupNotice, setBackupNotice] = useState<string>('');
   const [profileNotice, setProfileNotice] = useState<string>('');
+  const [audio, updateAudio] = useAudioSettings();
+  const audioLevels = useAudioLevels();
+  const [audioDevices, setAudioDevices] = useState<MediaDeviceInfo[]>([]);
+  const [outputDevices, setOutputDevices] = useState<MediaDeviceInfo[]>([]);
+  const [monitor, setMonitor] = useState<MonitorSettings>(() => loadMonitorSettings());
+  const [audioDelayMs, setAudioDelayMs] = useState<number>(() =>
+    Number(localStorage.getItem('live_psalms_audio_delay_ms') || 0)
+  );
+  const [streamEngine, setStreamEngine] = useState<'native-c' | 'stable' | 'copy' | 'webcodecs'>(() => {
+    const saved = localStorage.getItem('live_psalms_stream_engine');
+    return saved === 'copy' || saved === 'webcodecs' || saved === 'stable' || saved === 'native-c'
+      ? saved
+      : 'native-c';
+  });
+  const [streamEncoder, setStreamEncoder] = useState<string>(
+    () => localStorage.getItem('live_psalms_stream_encoder') || 'libx264'
+  );
+
+  useEffect(() => {
+    if (!isOpen || activeTab !== 'io') return;
+    audioMonitor.retain();
+    let cancelled = false;
+    const refreshAudio = async () => {
+      try {
+        if (!navigator.mediaDevices?.enumerateDevices) return;
+        const devices = await navigator.mediaDevices.enumerateDevices();
+        if (cancelled) return;
+        setAudioDevices(devices.filter(d => d.kind === 'audioinput'));
+        setOutputDevices(devices.filter(d => d.kind === 'audiooutput'));
+      } catch {
+        /* ignore permission or enumeration failures */
+      }
+    };
+    void refreshAudio();
+    navigator.mediaDevices?.addEventListener?.('devicechange', refreshAudio);
+    return () => {
+      cancelled = true;
+      audioMonitor.release();
+      navigator.mediaDevices?.removeEventListener?.('devicechange', refreshAudio);
+    };
+  }, [isOpen, activeTab]);
+
+  useEffect(() => {
+    if (!isOpen || activeTab !== 'io') return;
+    void audioOutputMonitor.apply(monitor, audio.deviceId);
+  }, [isOpen, activeTab, monitor, audio.deviceId]);
 
   const xmlFileInputRef = React.useRef<HTMLInputElement>(null);
   const backupFileInputRef = React.useRef<HTMLInputElement>(null);
@@ -395,6 +445,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const navTabs: { id: SettingsTab; label: string }[] = [
     { id: 'profile', label: 'Church profile' },
     { id: 'projection', label: 'Display and transitions' },
+    { id: 'io', label: 'Input & Output' },
     { id: 'api', label: 'Bible and library' },
     { id: 'obs', label: 'OBS and network' },
     { id: 'shortcuts', label: 'Hotkeys' },
@@ -922,6 +973,246 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       onValueChange={([value]) => updateSettings({ audienceMinFontSize: Math.max(100, value) })}
                       aria-label="Audience screen font size"
                     />
+                  </Field>
+                </FieldGroup>
+              </div>
+            )}
+
+            {activeTab === 'io' && (
+              <div className="space-y-5">
+                <FieldGroup
+                  title="Audio input"
+                  description="Select the microphone or line input fed into the stream and audio meter."
+                >
+                  <div className="grid gap-4 md:grid-cols-2">
+                    <div className="space-y-3">
+                      <Field label="Source">
+                        <Select value={audio.source} onValueChange={value => updateAudio({ source: value as AudioSource })}>
+                          <SelectTrigger aria-label="Broadcast audio source">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="device">Microphone / line</SelectItem>
+                            <SelectItem value="program">Programme audio</SelectItem>
+                            <SelectItem value="silent">Silent</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </Field>
+
+                      {audio.source === 'device' && (
+                        <Field
+                          label="Input device"
+                          hint={
+                            audioDevices.length === 0
+                              ? 'Grant microphone access to list inputs.'
+                              : 'Device names come from the operating system.'
+                          }
+                        >
+                          <Select
+                            value={audio.deviceId || 'default'}
+                            onValueChange={value => updateAudio({ deviceId: value === 'default' ? '' : value })}
+                          >
+                            <SelectTrigger aria-label="Audio input device">
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="default">System default</SelectItem>
+                              {audioDevices.map(device => (
+                                <SelectItem key={device.deviceId} value={device.deviceId}>
+                                  {device.label || 'Audio input'}
+                                </SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+                        </Field>
+                      )}
+
+                      <p className="text-2xs leading-relaxed text-muted-foreground">
+                        {audio.source === 'program'
+                          ? 'Meters the media player audio. Use a loopback device to send desktop audio to the stream.'
+                          : audio.source === 'silent'
+                          ? 'The stream carries no audio.'
+                          : 'Meters the selected input and sends it to the stream.'}
+                      </p>
+                    </div>
+
+                    <div className="space-y-3">
+                      <Field
+                        label="Input gain"
+                        action={<span className="tabular text-2xs text-muted-foreground">{Math.round(audio.gain * 100)}%</span>}
+                      >
+                        <Slider
+                          value={[audio.gain * 100]}
+                          min={0}
+                          max={200}
+                          step={5}
+                          onValueChange={([value]) => updateAudio({ gain: value / 100 })}
+                          aria-label="Broadcast audio gain"
+                        />
+                      </Field>
+
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="min-w-0">
+                          <Label>Mute</Label>
+                          <p className="mt-0.5 text-2xs leading-relaxed text-muted-foreground">
+                            Sends silence while the meter keeps running.
+                          </p>
+                        </div>
+                        <Switch
+                          checked={audio.muted}
+                          onCheckedChange={muted => updateAudio({ muted })}
+                          aria-label="Mute the broadcast audio"
+                        />
+                      </div>
+
+                      <Field label="Input level" hint={audioLevels.error}>
+                        <AudioMeterRow levels={audioLevels} />
+                      </Field>
+
+                      <Field label="Sync offset" hint="Delays streamed audio against video, in milliseconds.">
+                        <Input
+                          type="number"
+                          min={0}
+                          max={5000}
+                          step={10}
+                          value={audioDelayMs}
+                          onChange={event => {
+                            const value = Math.max(0, Math.min(5000, Number(event.target.value) || 0));
+                            setAudioDelayMs(value);
+                            localStorage.setItem('live_psalms_audio_delay_ms', String(value));
+                          }}
+                          className="h-7 w-28 text-2xs"
+                        />
+                      </Field>
+                    </div>
+                  </div>
+                </FieldGroup>
+
+                <Separator />
+
+                <FieldGroup
+                  title="Audio output (monitor)"
+                  description="Plays the selected audio input on a local output device for confidence."
+                >
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <Label>Monitor audio</Label>
+                      <p className="mt-0.5 text-2xs leading-relaxed text-muted-foreground">
+                        Route live input audio to headphones or a studio monitor.
+                      </p>
+                    </div>
+                    <Switch
+                      checked={monitor.enabled}
+                      onCheckedChange={enabled => {
+                        const next = { ...monitor, enabled };
+                        setMonitor(next);
+                        saveMonitorSettings(next);
+                      }}
+                      aria-label="Monitor audio"
+                    />
+                  </div>
+
+                  {monitor.enabled && (
+                    <div className="grid gap-3 pt-2 sm:grid-cols-2">
+                      <Field label="Output device" hint="Where monitoring is played.">
+                        <Select
+                          value={monitor.outputDeviceId || 'default'}
+                          onValueChange={value => {
+                            const next = { ...monitor, outputDeviceId: value === 'default' ? '' : value };
+                            setMonitor(next);
+                            saveMonitorSettings(next);
+                          }}
+                        >
+                          <SelectTrigger aria-label="Monitor output device">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="default">System default</SelectItem>
+                            {outputDevices.map(device => (
+                              <SelectItem key={device.deviceId} value={device.deviceId}>
+                                {device.label || 'Output'}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      </Field>
+
+                      <Field
+                        label="Monitor volume"
+                        action={<span className="tabular text-2xs text-muted-foreground">{Math.round(monitor.volume * 100)}%</span>}
+                      >
+                        <Slider
+                          value={[monitor.volume * 100]}
+                          min={0}
+                          max={100}
+                          step={5}
+                          onValueChange={([value]) => {
+                            const next = { ...monitor, volume: value / 100 };
+                            setMonitor(next);
+                            saveMonitorSettings(next);
+                          }}
+                          aria-label="Monitor volume"
+                        />
+                      </Field>
+                    </div>
+                  )}
+                </FieldGroup>
+
+                <Separator />
+
+                <FieldGroup
+                  title="Stream output & encoder"
+                  description="Configure the video pipeline and hardware encoder used for streaming and recording."
+                >
+                  <Field
+                    label="Engine"
+                    hint="Native C Engine uses live_psalms_engine.c for high-throughput C piping, hardware probe and CBR telemetry."
+                  >
+                    <Select
+                      value={streamEngine}
+                      onValueChange={value => {
+                        const next =
+                          value === 'copy'
+                            ? 'copy'
+                            : value === 'webcodecs'
+                            ? 'webcodecs'
+                            : value === 'stable'
+                            ? 'stable'
+                            : 'native-c';
+                        setStreamEngine(next);
+                        localStorage.setItem('live_psalms_stream_engine', next);
+                      }}
+                    >
+                      <SelectTrigger aria-label="Streaming engine">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="native-c">Native C Engine (live_psalms_engine.c · recommended)</SelectItem>
+                        <SelectItem value="stable">Stable bitrate (CBR)</SelectItem>
+                        <SelectItem value="copy">Smoother motion (direct copy)</SelectItem>
+                        <SelectItem value="webcodecs">WebCodecs (OBS-style)</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </Field>
+
+                  <Field label="Video encoder" hint="x264 pads CBR; hardware encoders offload the CPU.">
+                    <Select
+                      value={streamEncoder}
+                      onValueChange={value => {
+                        setStreamEncoder(value);
+                        localStorage.setItem('live_psalms_stream_encoder', value);
+                      }}
+                    >
+                      <SelectTrigger aria-label="Video encoder">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="libx264">x264 (CPU, safest)</SelectItem>
+                        <SelectItem value="h264_nvenc">NVIDIA NVENC</SelectItem>
+                        <SelectItem value="h264_qsv">Intel Quick Sync</SelectItem>
+                        <SelectItem value="h264_amf">AMD AMF</SelectItem>
+                      </SelectContent>
+                    </Select>
                   </Field>
                 </FieldGroup>
               </div>

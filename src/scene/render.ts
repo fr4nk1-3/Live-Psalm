@@ -42,7 +42,7 @@ export interface SceneRenderContext {
   /** Media and capture videos, keyed by element id. */
   media?: Record<string, HTMLVideoElement | null>;
   /** Browser frames, keyed by element id. */
-  browsers?: Record<string, HTMLImageElement | null>;
+  browsers?: Record<string, HTMLImageElement | ImageBitmap | null>;
   /** Scene documents available for nested scene sources. */
   scenes?: Record<string, SceneDocument>;
   /** Nested scene depth, to stop a scene referencing itself. */
@@ -387,14 +387,16 @@ function drawBrowserElement(ctx: CanvasRenderingContext2D, element: BrowserEleme
   ctx.save();
   roundedPath(ctx, frame.x, frame.y, frame.width, frame.height, element.radius);
   ctx.clip();
-  if (!image || !image.naturalWidth) {
+  const naturalW = image ? ('naturalWidth' in image ? image.naturalWidth : image.width) : 0;
+  const naturalH = image ? ('naturalHeight' in image ? image.naturalHeight : image.height) : 0;
+  if (!image || !naturalW || !naturalH) {
     placeholder(ctx, frame, element.url && element.url !== 'https://' ? 'Browser loading…' : 'Browser — enter a URL');
     ctx.restore();
     return;
   }
-  const scale = Math.min(frame.width / image.naturalWidth, frame.height / image.naturalHeight);
-  const width = image.naturalWidth * scale;
-  const height = image.naturalHeight * scale;
+  const scale = Math.min(frame.width / naturalW, frame.height / naturalH);
+  const width = naturalW * scale;
+  const height = naturalH * scale;
   ctx.fillStyle = '#000000';
   ctx.fillRect(frame.x, frame.y, frame.width, frame.height);
   ctx.drawImage(image, frame.x + (frame.width - width) / 2, frame.y + (frame.height - height) / 2, width, height);

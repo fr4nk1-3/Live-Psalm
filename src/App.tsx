@@ -2436,6 +2436,11 @@ export const App: React.FC = () => {
             setLiveSlide(slide);
             setLiveItemId(activeItemId);
             recordLastViewedSlide(activeItemId, slide, activeItem?.title);
+            if (activeTheme.audienceCameraEnabled && activeTheme.audienceCameraMode === 'camera_only') {
+              setThemes(prev =>
+                prev.map(t => (t.id === activeThemeId ? { ...t, audienceCameraEnabled: false } : t))
+              );
+            }
           }}
           onJumpSection={handleJumpSection}
           activeLowerThirdText={activeLowerThirdText}

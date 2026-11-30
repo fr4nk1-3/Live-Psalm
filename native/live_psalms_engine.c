@@ -979,6 +979,202 @@ static int cmd_pipe(int width, int height, int fps, const char *out_target, int 
 #endif
 }
 
+static int find_jpeg_marker(const uint8_t *buf, size_t len, uint8_t b1, uint8_t b2, size_t start) {
+  if (len < 2 || start >= len - 1) return -1;
+  for (size_t i = start; i < len - 1; i++) {
+    if (buf[i] == b1 && buf[i + 1] == b2) return (int)i;
+  }
+  return -1;
+}
+
+static int parse_http_url(const char *url, char *host, size_t host_sz, char *port, size_t port_sz, char *path, size_t path_sz) {
+  if (strncmp(url, "http://", 7) != 0) return -1;
+  const char *p = url + 7;
+  const char *slash = strchr(p, '/');
+  const char *host_end = slash ? slash : (p + strlen(p));
+  const char *colon = NULL;
+  for (const char *c = p; c < host_end; c++) {
+    if (*c == ':') {
+      colon = c;
+      break;
+    }
+  }
+  size_t hlen = colon ? (size_t)(colon - p) : (size_t)(host_end - p);
+  if (hlen == 0 || hlen >= host_sz) return -1;
+  memcpy(host, p, hlen);
+  host[hlen] = '\0';
+
+  if (colon && colon + 1 < host_end) {
+    size_t plen = (size_t)(host_end - (colon + 1));
+    if (plen == 0 || plen >= port_sz) return -1;
+    memcpy(port, colon + 1, plen);
+    port[plen] = '\0';
+  } else {
+    snprintf(port, port_sz, "80");
+  }
+
+  if (slash) {
+    snprintf(path, path_sz, "%s", slash);
+  } else {
+    snprintf(path, path_sz, "/");
+  }
+  return 0;
+}
+
+static int cmd_mjpeg_proxy(int argc, char **argv) {
+#ifdef __linux__
+  signal(SIGTERM, handle_sigterm);
+  signal(SIGINT, handle_sigterm);
+  signal(SIGPIPE, SIG_IGN);
+
+  for (int argi = 2; argi < argc && !g_stop_requested; argi++) {
+    char host[256], port[32], path[1024];
+    if (parse_http_url(argv[argi], host, sizeof(host), port, sizeof(port), path, sizeof(path)) != 0) {
+      continue;
+    }
+
+    struct addrinfo hints;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    struct addrinfo *res = NULL;
+    if (getaddrinfo(host, port, &hints, &res) != 0 || !res) {
+      continue;
+    }
+
+    int sock = -1;
+    for (struct addrinfo *rp = res; rp != NULL; rp = rp->ai_next) {
+      sock = socket(rp->ai_family, rp->ai_socktype, rp->ai_protocol);
+      if (sock < 0) continue;
+      struct timeval tv;
+      tv.tv_sec = 5;
+      tv.tv_usec = 0;
+      setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+      setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+      int nodelay = 1;
+      setsockopt(sock, IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof(nodelay));
+      if (connect(sock, rp->ai_addr, rp->ai_addrlen) == 0) break;
+      close(sock);
+      sock = -1;
+    }
+    freeaddrinfo(res);
+    if (sock < 0) continue;
+
+    char req[1536];
+    int req_len = snprintf(
+      req, sizeof(req),
+      "GET %s HTTP/1.1\r\nHost: %s:%s\r\nConnection: close\r\nAccept: multipart/x-mixed-replace,image/jpeg,*/*\r\n\r\n",
+      path, host, port
+    );
+    if (req_len <= 0 || write_exact(sock, req, (size_t)req_len) < 0) {
+      close(sock);
+      continue;
+    }
+
+    size_t cap = 512 * 1024;
+    size_t max_cap = 4 * 1024 * 1024;
+    uint8_t *buf = (uint8_t *)malloc(cap);
+    if (!buf) {
+      close(sock);
+      return 1;
+    }
+    size_t len = 0;
+    int headers_done = 0;
+    int status_ok = 0;
+    int got_frame = 0;
+
+    while (!g_stop_requested) {
+      if (len + 65536 > cap) {
+        if (cap < max_cap) {
+          size_t next_cap = cap * 2;
+          if (next_cap > max_cap) next_cap = max_cap;
+          uint8_t *nb = (uint8_t *)realloc(buf, next_cap);
+          if (nb) {
+            buf = nb;
+            cap = next_cap;
+          }
+        }
+        if (len + 65536 > cap) {
+          len = 0;
+        }
+      }
+
+      ssize_t n = recv(sock, buf + len, 65536, 0);
+      if (n <= 0) break;
+      len += (size_t)n;
+
+      if (!headers_done) {
+        for (size_t i = 0; i + 3 < len; i++) {
+          if (buf[i] == '\r' && buf[i + 1] == '\n' && buf[i + 2] == '\r' && buf[i + 3] == '\n') {
+            buf[i] = '\0';
+            if (strstr((const char *)buf, " 200 ") != NULL) {
+              status_ok = 1;
+            }
+            size_t body_off = i + 4;
+            size_t rem = len - body_off;
+            if (rem > 0) memmove(buf, buf + body_off, rem);
+            len = rem;
+            headers_done = 1;
+            break;
+          }
+        }
+        if (!headers_done) {
+          if (len > 16384) break;
+          continue;
+        }
+        if (!status_ok) break;
+      }
+
+      for (;;) {
+        int soi = find_jpeg_marker(buf, len, 0xFF, 0xD8, 0);
+        if (soi < 0) {
+          if (len > 1) {
+            buf[0] = buf[len - 1];
+            len = 1;
+          }
+          break;
+        }
+        if (soi > 0) {
+          memmove(buf, buf + soi, len - (size_t)soi);
+          len -= (size_t)soi;
+        }
+        int eoi = find_jpeg_marker(buf, len, 0xFF, 0xD9, 2);
+        if (eoi < 0) break;
+
+        uint32_t frame_len = (uint32_t)(eoi + 2);
+        uint8_t hdr[8];
+        hdr[0] = 'L'; hdr[1] = 'P'; hdr[2] = 'J'; hdr[3] = 'F';
+        hdr[4] = (uint8_t)(frame_len & 0xFF);
+        hdr[5] = (uint8_t)((frame_len >> 8) & 0xFF);
+        hdr[6] = (uint8_t)((frame_len >> 16) & 0xFF);
+        hdr[7] = (uint8_t)((frame_len >> 24) & 0xFF);
+        if (write_exact(STDOUT_FILENO, hdr, 8) < 0 ||
+            write_exact(STDOUT_FILENO, buf, frame_len) < 0) {
+          free(buf);
+          close(sock);
+          return 0;
+        }
+        got_frame = 1;
+        size_t rem = len - frame_len;
+        if (rem > 0) memmove(buf, buf + frame_len, rem);
+        len = rem;
+      }
+    }
+
+    free(buf);
+    close(sock);
+    if (got_frame) return 0;
+  }
+
+  return 1;
+#else
+  (void)argc;
+  (void)argv;
+  fprintf(stderr, "MJPEG proxy requires POSIX/Linux\n");
+  return 1;
+#endif
+}
+
 int main(int argc, char **argv) {
   if (argc < 2) {
     return cmd_status();
@@ -1000,6 +1196,9 @@ int main(int argc, char **argv) {
   }
   if (strcmp(argv[1], "--record") == 0) {
     return cmd_record(argc, argv);
+  }
+  if (strcmp(argv[1], "--mjpeg-proxy") == 0) {
+    return cmd_mjpeg_proxy(argc, argv);
   }
   if (strcmp(argv[1], "--benchmark") == 0) {
     int w = (argc > 2) ? atoi(argv[2]) : 1920;

@@ -166,6 +166,8 @@ export interface Theme {
   linkLayoutToBroadcast?: boolean;
   /** When true, displays the live camera on the Audience Screen paired with the Audience layout */
   audienceCameraEnabled?: boolean;
+  /** 'camera_only' = pure full-frame camera (Blackmagic PGM: CAM); 'overlay' = camera + DSK slide/lower-third */
+  audienceCameraMode?: 'overlay' | 'camera_only';
   /** Camera deviceId for the Audience Screen (empty/undefined = system default) */
   audienceCameraDeviceId?: string;
   /** Mirror the Audience Screen camera horizontally (default true) */

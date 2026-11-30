@@ -353,15 +353,35 @@ function resolveTargetDisplay(externalIndex = 0, displayId) {
   return primary;
 }
 
+function positionOutputWindowOnDisplay(win, targetDisplay) {
+  if (!win || win.isDestroyed() || !targetDisplay?.bounds) return;
+  const b = {
+    x: Math.round(targetDisplay.bounds.x || 0),
+    y: Math.round(targetDisplay.bounds.y || 0),
+    width: Math.max(320, Math.round(targetDisplay.bounds.width || 1920)),
+    height: Math.max(240, Math.round(targetDisplay.bounds.height || 1080))
+  };
+  try { win.setFullScreen(false); } catch {}
+  try { win.setPosition(b.x, b.y); } catch {}
+  try { win.setBounds(b); } catch {}
+  if (!win.isVisible()) {
+    try { win.show(); } catch {}
+  }
+  setTimeout(() => {
+    if (!win.isDestroyed()) {
+      try { win.setPosition(b.x, b.y); } catch {}
+      try { win.setBounds(b); } catch {}
+      try { win.setFullScreen(true); } catch {}
+      try { win.setAlwaysOnTop(true, 'screen-saver'); } catch {}
+    }
+  }, 120);
+}
+
 function createOutputDisplayWindow({ existingWin, outputType, title, bgColor, externalIndex, displayId }) {
   const targetDisplay = resolveTargetDisplay(externalIndex, displayId);
 
   if (existingWin && !existingWin.isDestroyed()) {
-    if (displayId) {
-      existingWin.setFullScreen(false);
-      existingWin.setBounds(targetDisplay.bounds);
-      existingWin.setFullScreen(true);
-    }
+    positionOutputWindowOnDisplay(existingWin, targetDisplay);
     existingWin.focus();
     return existingWin;
   }
@@ -374,9 +394,9 @@ function createOutputDisplayWindow({ existingWin, outputType, title, bgColor, ex
     title,
     icon: getIconPath(),
     frame: false,
-    fullscreen: true,
+    fullscreen: false,
     fullscreenable: true,
-    resizable: false,
+    resizable: true,
     autoHideMenuBar: true,
     show: false,
     webPreferences: {
@@ -400,11 +420,7 @@ function createOutputDisplayWindow({ existingWin, outputType, title, bgColor, ex
   win.once('ready-to-show', () => {
     if (!win.isDestroyed()) {
       win.setMenu(null);
-      win.setFullScreen(true);
-      // Windows keeps the taskbar above a plain fullscreen window, which shows
-      // up in the stream capture. screen-saver level sits above it.
-      win.setAlwaysOnTop(true, 'screen-saver');
-      win.show();
+      positionOutputWindowOnDisplay(win, targetDisplay);
     }
   });
 
@@ -495,9 +511,7 @@ ipcMain.on('move-output-window', (_event, { outputType, displayId }) => {
   const win = winMap[outputType];
   if (win && !win.isDestroyed()) {
     const targetDisplay = resolveTargetDisplay(extIdxMap[outputType] ?? 0, displayId);
-    win.setFullScreen(false);
-    win.setBounds(targetDisplay.bounds);
-    win.setFullScreen(true);
+    positionOutputWindowOnDisplay(win, targetDisplay);
   }
 });
 
@@ -1469,13 +1483,14 @@ ipcMain.handle('stop-recording', async () => {
 
 function getNativeEnginePath() {
   const binName = process.platform === 'win32' ? 'live_psalms_engine.exe' : 'live_psalms_engine';
+  const asarSegment = `app.asar${path.sep}`;
   const candidates = [
-    path.join(__dirname, '..', 'native', binName),
     path.join(process.resourcesPath || '', 'app.asar.unpacked', 'native', binName),
-    path.join(process.resourcesPath || '', 'native', binName)
+    path.join(process.resourcesPath || '', 'native', binName),
+    path.join(__dirname, '..', 'native', binName)
   ];
   for (const p of candidates) {
-    if (p && fs.existsSync(p)) return p;
+    if (p && !p.includes(asarSegment) && fs.existsSync(p)) return p;
   }
   return null;
 }
@@ -1499,6 +1514,98 @@ ipcMain.handle('get-native-engine-status', async () => {
   const res = await runNativeEngine(['--status'], 2500);
   if (res && res.available) return res;
   return { available: false, engine: 'ffmpeg-fallback' };
+});
+
+const activeMjpegProxies = new Map();
+
+ipcMain.handle('mjpeg-start', async (_event, payload) => {
+  const key = payload?.key;
+  const urls = Array.isArray(payload?.urls) ? payload.urls : [];
+  if (!key || urls.length === 0) return { native: false };
+
+  const existing = activeMjpegProxies.get(key);
+  if (existing) {
+    existing.refs += 1;
+    if (existing.latestFrame) {
+      for (const win of BrowserWindow.getAllWindows()) {
+        if (!win.isDestroyed()) win.webContents.send('mjpeg-frame', { key, data: existing.latestFrame });
+      }
+    }
+    return { native: true, engine: 'live_psalms_engine.c' };
+  }
+
+  const bin = getNativeEnginePath();
+  if (!bin || process.platform !== 'linux') return { native: false };
+
+  const proc = spawn(bin, ['--mjpeg-proxy', ...urls], { stdio: ['ignore', 'pipe', 'ignore'] });
+  const state = { proc, refs: 1, latestFrame: null, gotFrame: false };
+  activeMjpegProxies.set(key, state);
+
+  let buf = Buffer.alloc(0);
+  proc.stdout.on('data', (chunk) => {
+    buf = buf.length === 0 ? chunk : Buffer.concat([buf, chunk]);
+    while (buf.length >= 8) {
+      if (buf[0] !== 0x4c || buf[1] !== 0x50 || buf[2] !== 0x4a || buf[3] !== 0x46) {
+        const nextMagic = buf.indexOf('LPJF');
+        if (nextMagic < 0) {
+          buf = Buffer.alloc(0);
+          break;
+        }
+        buf = buf.subarray(nextMagic);
+        if (buf.length < 8) break;
+      }
+      const frameLen = buf.readUInt32LE(4);
+      if (frameLen === 0 || frameLen > 4 * 1024 * 1024) {
+        buf = buf.subarray(4);
+        continue;
+      }
+      if (buf.length < 8 + frameLen) break;
+      const frame = Buffer.from(buf.subarray(8, 8 + frameLen));
+      buf = buf.subarray(8 + frameLen);
+      state.gotFrame = true;
+      state.latestFrame = frame;
+      for (const win of BrowserWindow.getAllWindows()) {
+        if (!win.isDestroyed()) {
+          win.webContents.send('mjpeg-frame', { key, data: frame });
+        }
+      }
+    }
+  });
+
+  proc.on('close', () => {
+    const current = activeMjpegProxies.get(key);
+    if (current && current.proc === proc) {
+      activeMjpegProxies.delete(key);
+      if (!current.gotFrame) {
+        for (const win of BrowserWindow.getAllWindows()) {
+          if (!win.isDestroyed()) {
+            win.webContents.send('mjpeg-error', { key });
+          }
+        }
+      }
+    }
+  });
+
+  return { native: true, engine: 'live_psalms_engine.c' };
+});
+
+ipcMain.on('mjpeg-stop', (_event, payload) => {
+  const key = payload?.key;
+  if (!key) return;
+  const current = activeMjpegProxies.get(key);
+  if (!current) return;
+  current.refs -= 1;
+  if (current.refs <= 0) {
+    activeMjpegProxies.delete(key);
+    try { current.proc.kill('SIGTERM'); } catch (e) {}
+  }
+});
+
+app.on('before-quit', () => {
+  for (const [, entry] of activeMjpegProxies) {
+    try { entry.proc.kill('SIGTERM'); } catch (e) {}
+  }
+  activeMjpegProxies.clear();
 });
 
 ipcMain.handle('benchmark-native-engine', async (_event, opts) => {
@@ -1567,8 +1674,9 @@ ipcMain.handle('get-native-media-devices', async () => {
   return result;
 });
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
   Menu.setApplicationMenu(null);
+  await getConnectedDisplaysList().catch(() => {});
   try {
     session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback) => {
       if (['media', 'mediaKeySystem', 'display-capture', 'audioCapture', 'videoCapture'].includes(permission)) {
@@ -1578,6 +1686,16 @@ app.whenReady().then(() => {
       }
     });
     session.defaultSession.setPermissionCheckHandler(() => true);
+    session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
+      const headers = { ...(details.responseHeaders || {}) };
+      if (/^https?:\/\/(localhost|127\.0\.0\.1|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/i.test(details.url)) {
+        const hasCors = Object.keys(headers).some(k => k.toLowerCase() === 'access-control-allow-origin');
+        if (!hasCors) {
+          headers['Access-Control-Allow-Origin'] = ['*'];
+        }
+      }
+      callback({ responseHeaders: headers });
+    });
   } catch (e) {}
   createMainWindow();
   startLocalNetworkServer();

@@ -5,6 +5,7 @@ import { SceneDocument } from './types';
 import type { MediaAsset } from '../types/presentation';
 import { captureDesktop } from './sources';
 import { acquireStream, releaseStream } from './sourceStreams';
+import { acquireMjpegStream, resolveDirectMjpegUrls } from './mjpegStreams';
 import { useSceneLibrary } from './store';
 import { setSceneAudioTracks } from './sceneAudio';
 import { loadAssetUrls, resolveSource } from './assetUrls';
@@ -29,10 +30,16 @@ interface SceneCanvasProps {
   mediaList?: MediaAsset[];
 }
 
+interface WebviewImage {
+  toDataURL: () => string;
+  toJPEG?: (quality: number) => Uint8Array;
+  resize?: (options: { width?: number; height?: number }) => WebviewImage;
+}
+
 interface WebviewElement extends HTMLElement {
   src: string;
   getWebContentsId?: () => number;
-  capturePage?: () => Promise<{ toDataURL: () => string }>;
+  capturePage?: () => Promise<WebviewImage>;
 }
 
 /** Renders a scene document to a canvas and exposes it for streaming. */
@@ -54,7 +61,7 @@ export const SceneCanvas: React.FC<SceneCanvasProps> = ({
   const videosRef = React.useRef<Record<string, HTMLVideoElement>>({});
   const bgVideosRef = React.useRef<Record<string, HTMLVideoElement>>({});
   const mediaRef = React.useRef<Record<string, HTMLVideoElement>>({});
-  const browsersRef = React.useRef<Record<string, HTMLImageElement>>({});
+  const browsersRef = React.useRef<Record<string, HTMLImageElement | ImageBitmap>>({});
   const streamsRef = React.useRef<Record<string, MediaStream>>({});
   const webviewsRef = React.useRef<Record<string, WebviewElement>>({});
   const hostRef = React.useRef<HTMLDivElement>(null);
@@ -344,51 +351,114 @@ export const SceneCanvas: React.FC<SceneCanvasProps> = ({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [audioKey, enableAudio]);
-  // Browser sources: keep an offscreen webview per element and copy frames.
+  // Browser sources: stream MJPEG feeds directly when possible, or capture offscreen webviews cleanly.
   React.useEffect(() => {
     if (!enableCamera || browserElements.length === 0) return;
     const host = hostRef.current;
     if (!host) return;
+    let disposed = false;
     const timers: number[] = [];
+    const mjpegCleanups: Array<() => void> = [];
+    const objectUrls: Record<string, string> = {};
 
-    for (const element of browserElements) {
-      if (element.type !== 'browser') continue;
-      const url = element.url && element.url !== 'https://' ? element.url : '';
-      if (!url || webviewsRef.current[element.id]) continue;
-
+    const mountWebview = (elementId: string, url: string) => {
+      if (disposed || webviewsRef.current[elementId]) return;
       const webview = document.createElement('webview') as WebviewElement;
       webview.src = url;
       webview.style.cssText =
         'position:absolute;left:0;top:0;width:1280px;height:720px;opacity:0.01;pointer-events:none;z-index:-1;';
       webview.setAttribute('allowpopups', 'false');
       host.appendChild(webview);
-      webviewsRef.current[element.id] = webview;
+      webviewsRef.current[elementId] = webview;
 
+      let busy = false;
       const grab = async () => {
-        const current = webviewsRef.current[element.id];
+        if (disposed || busy) return;
+        const current = webviewsRef.current[elementId];
         if (!current || typeof current.capturePage !== 'function') return;
+        busy = true;
         try {
           const image = await current.capturePage();
-          const data = image.toDataURL();
+          if (disposed) return;
+
+          let nextSrc: string;
+          let nextBlobUrl: string | null = null;
+          if (typeof image.toJPEG === 'function') {
+            const jpegBytes = image.toJPEG(80);
+            const copy = new Uint8Array(jpegBytes.byteLength);
+            copy.set(jpegBytes);
+            nextBlobUrl = URL.createObjectURL(new Blob([copy], { type: 'image/jpeg' }));
+            nextSrc = nextBlobUrl;
+          } else {
+            nextSrc = image.toDataURL();
+          }
+
           const img = new Image();
           img.onload = () => {
-            browsersRef.current[element.id] = img;
+            if (disposed) {
+              if (nextBlobUrl) URL.revokeObjectURL(nextBlobUrl);
+              return;
+            }
+            if (objectUrls[elementId]) {
+              URL.revokeObjectURL(objectUrls[elementId]);
+              delete objectUrls[elementId];
+            }
+            if (nextBlobUrl) objectUrls[elementId] = nextBlobUrl;
+            browsersRef.current[elementId] = img;
           };
-          img.src = data;
+          img.onerror = () => {
+            if (nextBlobUrl) URL.revokeObjectURL(nextBlobUrl);
+          };
+          img.src = nextSrc;
         } catch {
           /* capture can fail while the page loads */
+        } finally {
+          busy = false;
         }
       };
 
+      const scheduleNext = () => {
+        if (disposed) return;
+        const timer = window.setTimeout(async () => {
+          await grab();
+          scheduleNext();
+        }, 33);
+        timers.push(timer);
+      };
+
       const onReady = () => {
-        void grab();
-        timers.push(window.setInterval(grab, 140));
+        void grab().then(scheduleNext);
       };
       webview.addEventListener('dom-ready', onReady);
+    };
+
+    for (const element of browserElements) {
+      if (element.type !== 'browser') continue;
+      const url = element.url && element.url !== 'https://' ? element.url : '';
+      if (!url || webviewsRef.current[element.id]) continue;
+
+      const mjpegCandidates = resolveDirectMjpegUrls(url);
+      if (mjpegCandidates.length > 0) {
+        const release = acquireMjpegStream(
+          mjpegCandidates,
+          bitmap => {
+            if (!disposed) browsersRef.current[element.id] = bitmap;
+          },
+          () => {
+            if (!disposed) mountWebview(element.id, url);
+          }
+        );
+        mjpegCleanups.push(release);
+      } else {
+        mountWebview(element.id, url);
+      }
     }
 
     return () => {
-      timers.forEach(timer => window.clearInterval(timer));
+      disposed = true;
+      timers.forEach(timer => window.clearTimeout(timer));
+      mjpegCleanups.forEach(release => release());
+      Object.values(objectUrls).forEach(u => URL.revokeObjectURL(u));
       Object.values(webviewsRef.current).forEach(webview => webview.remove());
       webviewsRef.current = {};
       browsersRef.current = {};

@@ -617,19 +617,20 @@ export const AudienceOutputWindow: React.FC = () => {
             )
           )}
 
-          {/* LIVE CAMERA LAYER ON AUDIENCE SCREEN (when enabled in Slide settings / Program footer) */}
-          {theme.audienceCameraEnabled && !fullscreenVideoUrl && !isPureVideoSlide && (
+          {/* LIVE CAMERA LAYER ON AUDIENCE SCREEN (Blackmagic PGM: CAM or CAM + DSK) */}
+          {theme.audienceCameraEnabled && (theme.audienceCameraMode === 'camera_only' || (!fullscreenVideoUrl && !isPureVideoSlide)) && (
             <AudienceCameraLayer
               enabled={Boolean(theme.audienceCameraEnabled)}
               deviceId={theme.audienceCameraDeviceId}
               mirror={theme.audienceCameraMirror !== false}
               layout={theme.projectorLayout || (theme.lowerThirdStyle ? 'lower_third' : 'centered')}
               hasSlideContent={Boolean(!emergency.isClear && !showFullSlideCountdown && liveSlide && !isPureMediaSlide)}
+              cameraOnly={theme.audienceCameraMode === 'camera_only'}
             />
           )}
 
-          {/* SCRIM (skip for pure foreground video/image slides, or reduce when full-frame Audience Camera is active) */}
-          {!isPureMediaSlide && !fullscreenVideoUrl && (() => {
+          {/* SCRIM (skip for pure foreground video/image slides or Camera Only mode) */}
+          {!isPureMediaSlide && !fullscreenVideoUrl && !(theme.audienceCameraEnabled && theme.audienceCameraMode === 'camera_only') && (() => {
             const activeLayout = theme.projectorLayout || (theme.lowerThirdStyle ? 'lower_third' : 'centered');
             const isFullFrameCamera =
               Boolean(theme.audienceCameraEnabled) &&
@@ -706,8 +707,8 @@ export const AudienceOutputWindow: React.FC = () => {
             </div>
           )}
 
-          {/* MAIN CONTENT — only shown for text slides (not pure video/image slides or full-slide countdown) */}
-          {!emergency.isClear && !showFullSlideCountdown && liveSlide && !isPureMediaSlide && (() => {
+          {/* MAIN CONTENT — only shown for text slides (hidden in Camera Only mode) */}
+          {!emergency.isClear && !showFullSlideCountdown && !(theme.audienceCameraEnabled && theme.audienceCameraMode === 'camera_only') && liveSlide && !isPureMediaSlide && (() => {
             const layout = theme.projectorLayout || (theme.lowerThirdStyle ? 'lower_third' : 'centered');
             const isBanner = layout === 'lower_third' || layout === 'top_banner';
             const isSplit = layout === 'split_left' || layout === 'split_right';

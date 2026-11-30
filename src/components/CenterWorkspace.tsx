@@ -329,11 +329,12 @@ const SlideCanvas: React.FC<{
           mirror={theme.audienceCameraMirror !== false}
           layout={layout}
           hasSlideContent={Boolean(slide && !isPureMediaSlide)}
+          cameraOnly={theme.audienceCameraMode === 'camera_only'}
         />
       )}
 
-      {/* Scrim (skipped for full-frame media or reduced when full-frame Audience Camera is active) */}
-      {!isPureMediaSlide && (() => {
+      {/* Scrim (skipped for full-frame media or Camera Only mode) */}
+      {!isPureMediaSlide && !(theme.audienceCameraEnabled && theme.audienceCameraMode === 'camera_only') && (() => {
         const isFullFrameCam =
           Boolean(theme.audienceCameraEnabled) &&
           !((layout === 'split_left' || layout === 'split_right') && slide);
@@ -360,8 +361,14 @@ const SlideCanvas: React.FC<{
         </div>
       )}
 
-      {/* Slide text — laid out at 1920x1080 and scaled, matching the audience layout */}
-      <div ref={textContainerRef} className="pointer-events-none absolute inset-0 z-10 overflow-hidden">
+      {/* Slide text — laid out at 1920x1080 and scaled, matching the audience layout (hidden in Camera Only mode) */}
+      <div
+        ref={textContainerRef}
+        className={cn(
+          'pointer-events-none absolute inset-0 z-10 overflow-hidden',
+          theme.audienceCameraEnabled && theme.audienceCameraMode === 'camera_only' && 'hidden'
+        )}
+      >
         <div
           className="absolute left-0 top-0 origin-top-left"
           style={{ width: 1920, height: 1080, transform: `scale(${designScale || 1})` }}
@@ -749,6 +756,19 @@ export const CenterWorkspace: React.FC<CenterWorkspaceProps> = ({
     return () => clearInterval(timer);
   }, [autoAdvanceSec, activeItem, liveSlide, previewSlide]);
 
+  const [cameraDevices, setCameraDevices] = useState<MediaDeviceInfo[]>([]);
+
+  useEffect(() => {
+    const refreshCams = () => {
+      navigator.mediaDevices?.enumerateDevices?.()
+        .then(list => setCameraDevices(list.filter(d => d.kind === 'videoinput')))
+        .catch(() => {});
+    };
+    refreshCams();
+    navigator.mediaDevices?.addEventListener?.('devicechange', refreshCams);
+    return () => navigator.mediaDevices?.removeEventListener?.('devicechange', refreshCams);
+  }, []);
+
   // Ambient Worship Synth Pad engine
   const stopWorshipPad = () => {
     try {
@@ -1108,10 +1128,12 @@ export const CenterWorkspace: React.FC<CenterWorkspaceProps> = ({
             <span className={cn('min-w-0 truncate text-2xs', liveSlide || activeTheme.audienceCameraEnabled ? 'text-live' : 'text-muted-foreground')}>
               {liveSlide
                 ? activeTheme.audienceCameraEnabled
-                  ? 'On air · Camera'
+                  ? activeTheme.audienceCameraMode === 'camera_only'
+                    ? 'On air · CAM Only'
+                    : 'On air · CAM + DSK'
                   : 'On air'
                 : activeTheme.audienceCameraEnabled
-                ? 'Camera on air'
+                ? 'CAM on air'
                 : 'Clear'}
             </span>
           </header>
@@ -1205,26 +1227,87 @@ export const CenterWorkspace: React.FC<CenterWorkspaceProps> = ({
             )}
           </div>
 
-          <footer className="mt-2 flex items-center justify-between gap-2">
-            <div className="flex min-w-0 flex-wrap items-center gap-1">
+          <footer className="mt-2 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex min-w-0 flex-wrap items-center gap-1.5">
               {onUpdateTheme && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    onUpdateTheme({
-                      audienceCameraEnabled: !activeTheme.audienceCameraEnabled
-                    })
-                  }
-                  className={cn(
-                    'inline-flex h-5 items-center gap-1 rounded-sm border px-1.5 text-2xs transition-colors',
-                    activeTheme.audienceCameraEnabled
-                      ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300'
-                      : 'border-border bg-background/60 text-muted-foreground hover:text-foreground'
-                  )}
-                  title="Display live camera on the Audience screen paired with the active Audience layout"
+                <div
+                  className="inline-flex items-center rounded-sm border border-border bg-background/60 p-0.5"
+                  title="Blackmagic ATEM-style Audience Program Bus"
                 >
-                  {activeTheme.audienceCameraEnabled ? 'Camera on' : 'Camera'}
-                </button>
+                  {[
+                    {
+                      id: 'slide',
+                      label: 'SLIDE',
+                      active: !activeTheme.audienceCameraEnabled,
+                      onClick: () => {
+                        onUpdateTheme({ audienceCameraEnabled: false });
+                        if (!liveSlide && previewSlide) {
+                          onSendSlideLive(previewSlide);
+                        }
+                      }
+                    },
+                    {
+                      id: 'cam_only',
+                      label: 'CAM',
+                      active: Boolean(activeTheme.audienceCameraEnabled && activeTheme.audienceCameraMode === 'camera_only'),
+                      onClick: () => onUpdateTheme({ audienceCameraEnabled: true, audienceCameraMode: 'camera_only' })
+                    },
+                    {
+                      id: 'cam_dsk',
+                      label: 'CAM+DSK',
+                      active: Boolean(activeTheme.audienceCameraEnabled && activeTheme.audienceCameraMode !== 'camera_only'),
+                      onClick: () => onUpdateTheme({ audienceCameraEnabled: true, audienceCameraMode: 'overlay' })
+                    }
+                  ].map(bus => (
+                    <button
+                      key={bus.id}
+                      type="button"
+                      onClick={bus.onClick}
+                      aria-pressed={bus.active}
+                      className={cn(
+                        'h-5 rounded-sm px-1.5 font-mono text-[10px] font-semibold tracking-wide transition-colors',
+                        bus.active
+                          ? bus.id === 'slide'
+                            ? 'bg-accent text-foreground'
+                            : 'bg-live text-live-foreground'
+                          : 'text-muted-foreground hover:text-foreground'
+                      )}
+                    >
+                      {bus.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+              {onUpdateTheme && activeTheme.audienceCameraEnabled && (
+                <>
+                  <select
+                    value={activeTheme.audienceCameraDeviceId || ''}
+                    onChange={e => onUpdateTheme({ audienceCameraDeviceId: e.target.value })}
+                    className="h-6 max-w-[140px] rounded-sm border border-border bg-background/60 px-1.5 text-2xs text-foreground outline-none"
+                    title="Select Audience Camera input"
+                    aria-label="Select Audience Camera input"
+                  >
+                    <option value="">Default Camera</option>
+                    {cameraDevices.map((cam, idx) => (
+                      <option key={cam.deviceId || idx} value={cam.deviceId}>
+                        {cam.label || `Camera ${idx + 1}`}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => onUpdateTheme({ audienceCameraMirror: activeTheme.audienceCameraMirror === false })}
+                    className={cn(
+                      'inline-flex h-6 items-center rounded-sm border px-1.5 text-2xs transition-colors',
+                      activeTheme.audienceCameraMirror !== false
+                        ? 'border-border bg-accent text-foreground'
+                        : 'border-border bg-background/60 text-muted-foreground hover:text-foreground'
+                    )}
+                    title="Flip camera horizontally"
+                  >
+                    Mirror
+                  </button>
+                </>
               )}
               {liveSlide && onClearLiveSlide && (
                 <LayerChip onClick={onClearLiveSlide} label="Clear slide" />
