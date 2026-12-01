@@ -85,6 +85,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [customBibles, setCustomBibles] = useState<CustomBibleTranslation[]>(() => StorageService.getCustomBibles());
   const [displays, setDisplays] = useState<any[]>([]);
   const [networkIps, setNetworkIps] = useState<string[]>([]);
+  const [liveNetworkPort, setLiveNetworkPort] = useState<number | null>(null);
   const [obsWsUrl, setObsWsUrl] = useState<string>(
     () => localStorage.getItem('live_psalms_obs_ws_url') || 'ws://127.0.0.1:4455'
   );
@@ -183,6 +184,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           .invoke('get-network-ip')
           .then((ips: string[]) => {
             if (Array.isArray(ips)) setNetworkIps(ips);
+          })
+          .catch(() => {});
+        ipcRenderer
+          .invoke('get-network-port')
+          .then((p: number) => {
+            if (typeof p === 'number' && p > 0) setLiveNetworkPort(p);
           })
           .catch(() => {});
         ipcRenderer
@@ -457,7 +464,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   };
 
   const hostIp = networkIps[0] || 'localhost';
-  const port = settings.networkServerPort || 8080;
+  const port = liveNetworkPort || settings.networkServerPort || 8080;
 
   const navTabs: { id: SettingsTab; label: string }[] = [
     { id: 'profile', label: 'Church profile' },

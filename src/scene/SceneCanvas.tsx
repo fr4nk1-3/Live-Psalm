@@ -39,7 +39,7 @@ interface WebviewElement extends HTMLElement {
 }
 
 /** Renders a scene document to a canvas and exposes it for streaming. */
-export const SceneCanvas: React.FC<SceneCanvasProps> = ({
+export const SceneCanvas: React.FC<SceneCanvasProps> = React.memo(({
   scene,
   slide,
   theme,
@@ -389,32 +389,45 @@ export const SceneCanvas: React.FC<SceneCanvasProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [browserKey, enableCamera]);
 
+  const renderPropsRef = React.useRef({ scene, slide, theme, scenesById, assets });
+  const dirtyRef = React.useRef(true);
+  renderPropsRef.current = { scene, slide, theme, scenesById, assets };
+  dirtyRef.current = true;
+
   React.useEffect(() => {
     let frame = 0;
     let running = true;
+    let lastPaint = 0;
 
-    const paint = () => {
+    const paint = (now: number) => {
       if (!running) return;
+      frame = requestAnimationFrame(paint);
+      // Paint immediately when slide/scene/theme changes, otherwise pace at ~30fps
+      // so 1920x1080 canvas drawing never starves UI click handling.
+      if (!dirtyRef.current && now - lastPaint < 32) return;
+      dirtyRef.current = false;
+      lastPaint = now;
+
       const canvas = canvasRef.current;
       const context = canvas?.getContext('2d');
       if (canvas && context) {
+        const current = renderPropsRef.current;
         drawScene(
           context,
-          scene,
+          current.scene,
           {
-            slide,
-            theme,
+            slide: current.slide,
+            theme: current.theme,
             videos: videosRef.current,
             media: mediaRef.current,
             browsers: browsersRef.current,
-            assets,
-            scenes: scenesById
+            assets: current.assets,
+            scenes: current.scenesById
           },
           canvas.width,
           canvas.height
         );
       }
-      frame = requestAnimationFrame(paint);
     };
 
     frame = requestAnimationFrame(paint);
@@ -422,7 +435,7 @@ export const SceneCanvas: React.FC<SceneCanvasProps> = ({
       running = false;
       cancelAnimationFrame(frame);
     };
-  }, [scene, slide, theme, scenesById, assets]);
+  }, []);
 
   return (
     <div className={className}>
@@ -438,4 +451,4 @@ export const SceneCanvas: React.FC<SceneCanvasProps> = ({
       {sourceError && enableCamera && <p className="mt-1 text-2xs text-warning">{sourceError}</p>}
     </div>
   );
-};
+});

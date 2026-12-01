@@ -343,6 +343,24 @@ export const SlideCanvas: React.FC<{
  * the audio that is being sent. Sits next to the programme monitor so the
  * operator can compare stage output and stream output at a glance.
  */
+const BroadcastAudioMeterOverlay: React.FC = React.memo(() => {
+  const levels = useAudioLevels();
+  return (
+    <div className="absolute bottom-1.5 right-1.5 top-1.5 z-30 flex items-end rounded-sm bg-black/45 p-1">
+      <AudioMeter levels={levels} className="h-full" />
+    </div>
+  );
+});
+
+const BroadcastAudioDbReadout: React.FC = React.memo(() => {
+  const levels = useAudioLevels();
+  return (
+    <span className={cn('tabular font-mono', levels.peak >= 0.985 && 'text-live')}>
+      {levels.connected ? `${levels.peakDb.toFixed(1)} dB` : 'no input'}
+    </span>
+  );
+});
+
 const BroadcastMonitor: React.FC<{
   liveSlide: Slide | null;
   theme: Theme;
@@ -354,8 +372,7 @@ const BroadcastMonitor: React.FC<{
   countdownSeconds?: number;
   mediaList?: MediaAsset[];
   onOpenStreamSettings?: () => void;
-}> = ({ liveSlide, theme, audienceViewMode = 'near', itemVideoBgUrl, globalVideoBgUrl, activeAlert, lowerThird, countdownSeconds = 0, mediaList = [], onOpenStreamSettings }) => {
-  const levels = useAudioLevels();
+}> = React.memo(({ liveSlide, theme, activeAlert, lowerThird, mediaList = [], onOpenStreamSettings }) => {
   const [audio] = useAudioSettings();
   const status = useStreamStatus();
   const library = useSceneLibrary();
@@ -455,17 +472,13 @@ const BroadcastMonitor: React.FC<{
         )}
 
         {/* Stereo meter, right edge, away from the slide text */}
-        <div className="absolute bottom-1.5 right-1.5 top-1.5 z-30 flex items-end rounded-sm bg-black/45 p-1">
-          <AudioMeter levels={levels} className="h-full" />
-        </div>
+        <BroadcastAudioMeterOverlay />
       </div>
 
       <footer className="mt-2 space-y-1">
         <div className="flex items-center justify-between gap-2">
           <span className="flex min-w-0 items-center gap-1.5 text-2xs text-muted-foreground">
-            <span className={cn('tabular font-mono', levels.peak >= 0.985 && 'text-live')}>
-              {levels.connected ? `${levels.peakDb.toFixed(1)} dB` : 'no input'}
-            </span>
+            <BroadcastAudioDbReadout />
             <span aria-hidden>·</span>
             <span className={cn('truncate', audio.muted && 'text-warning')}>
               {sourceLabel}
@@ -481,7 +494,7 @@ const BroadcastMonitor: React.FC<{
       </footer>
     </section>
   );
-};
+});
 export const CenterWorkspace: React.FC<CenterWorkspaceProps> = ({
   activeItem,
   previewSlide,

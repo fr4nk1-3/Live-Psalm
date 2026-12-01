@@ -227,9 +227,17 @@ export class BroadcastService {
     }
 
     let eventSource: EventSource | null = null;
-    if (!ipc && typeof window !== 'undefined' && window.location.search.includes('output=')) {
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let disposed = false;
+
+    const connectSse = () => {
+      if (disposed || ipc || typeof window === 'undefined' || !window.location.search.includes('output=')) return;
       try {
+        eventSource?.close();
         eventSource = new EventSource('/api/events');
+        eventSource.onopen = () => {
+          this.requestInitialState();
+        };
         eventSource.onmessage = (evt) => {
           try {
             const parsed = JSON.parse(evt.data);
@@ -238,10 +246,23 @@ export class BroadcastService {
             }
           } catch (e) {}
         };
+        eventSource.onerror = () => {
+          eventSource?.close();
+          eventSource = null;
+          if (!disposed && !reconnectTimer) {
+            reconnectTimer = setTimeout(() => {
+              reconnectTimer = null;
+              connectSse();
+            }, 2000);
+          }
+        };
       } catch (e) {}
-    }
+    };
+    connectSse();
 
     return () => {
+      disposed = true;
+      if (reconnectTimer) clearTimeout(reconnectTimer);
       channel.removeEventListener('message', handler);
       if (typeof window !== 'undefined') {
         window.removeEventListener('storage', storageHandler);

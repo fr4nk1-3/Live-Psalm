@@ -572,17 +572,20 @@ export const App: React.FC = () => {
   }, [liveSlide, activeLowerThirdText, emergency.isBlack, emergency.isClear]);
   // Broadcast Updates to Audience Display
   useEffect(() => {
-    try {
-      if (liveSlide) {
-        localStorage.setItem('live_psalms_live_slide_v1', JSON.stringify(liveSlide));
-      } else {
-        localStorage.removeItem('live_psalms_live_slide_v1');
-      }
-    } catch (e) {}
     BroadcastService.postMessage({
       type: 'LIVE_SLIDE_CHANGE',
       liveSlide
     });
+    const timer = window.setTimeout(() => {
+      try {
+        if (liveSlide) {
+          localStorage.setItem('live_psalms_live_slide_v1', JSON.stringify(liveSlide));
+        } else {
+          localStorage.removeItem('live_psalms_live_slide_v1');
+        }
+      } catch (e) {}
+    }, 0);
+    return () => window.clearTimeout(timer);
   }, [liveSlide]);
 
   // Broadcast global video BG changes to all output windows
@@ -828,15 +831,21 @@ export const App: React.FC = () => {
   }, [targetParallelVersionId]);
 
   useEffect(() => {
-    try {
-      localStorage.setItem('live_psalms_quick_pins_v1', JSON.stringify(quickPinnedItems));
-    } catch (e) {}
+    const timer = window.setTimeout(() => {
+      try {
+        localStorage.setItem('live_psalms_quick_pins_v1', JSON.stringify(quickPinnedItems));
+      } catch (e) {}
+    }, 50);
+    return () => window.clearTimeout(timer);
   }, [quickPinnedItems]);
 
   useEffect(() => {
-    try {
-      localStorage.setItem('live_psalms_last_slide_map_v1', JSON.stringify(lastViewedSlideMap));
-    } catch (e) {}
+    const timer = window.setTimeout(() => {
+      try {
+        localStorage.setItem('live_psalms_last_slide_map_v1', JSON.stringify(lastViewedSlideMap));
+      } catch (e) {}
+    }, 50);
+    return () => window.clearTimeout(timer);
   }, [lastViewedSlideMap]);
 
   /** Helper to normalize book/chapter key so remembered verse works across pinned items and playlist items */

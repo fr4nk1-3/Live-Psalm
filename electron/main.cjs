@@ -129,28 +129,92 @@ function getLocalIpAddresses() {
 let localNetworkPort = 8080;
 
 function startLocalNetworkServer() {
-  const PORT = 8080;
-  localNetworkPort = PORT;
+  const CANDIDATE_PORTS = [8080, 8081, 8082, 8090];
+  let portIdx = 0;
+
   const server = http.createServer((req, res) => {
     try {
       const parsedUrl = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
       const pathname = parsedUrl.pathname;
 
-      // SSE endpoint for real-time network display sync (OBS, Stage tablets, LED walls)
+      if (req.method === 'OPTIONS') {
+        res.writeHead(204, {
+          'Access-Control-Allow-Origin': '*',
+          'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+          'Access-Control-Allow-Headers': 'Content-Type'
+        });
+        res.end();
+        return;
+      }
+
+      // SSE endpoint for real-time wireless network display sync (Stage tablets, Audience, LED walls, OBS)
       if (pathname === '/api/events') {
         res.writeHead(200, {
           'Content-Type': 'text/event-stream',
-          'Cache-Control': 'no-cache',
+          'Cache-Control': 'no-cache, no-transform',
           'Connection': 'keep-alive',
+          'X-Accel-Buffering': 'no',
           'Access-Control-Allow-Origin': '*'
         });
+        if (res.socket) res.socket.setNoDelay(true);
         sseClients.add(res);
-        // Immediately push all cached state payloads to newly connected client
+        // Immediately push all cached state payloads to newly connected wireless device
         for (const payload of cachedBroadcastPayloads.values()) {
           res.write(`data: ${JSON.stringify(payload)}\n\n`);
         }
+        // Also ask the main console to emit a fresh initial state snapshot
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('broadcast-payload', {
+            type: 'REQUEST_INITIAL_STATE',
+            _msgId: `sse-init-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+          });
+        }
+        const keepalive = setInterval(() => {
+          if (res.destroyed || res.writableEnded) {
+            clearInterval(keepalive);
+            sseClients.delete(res);
+            return;
+          }
+          try {
+            res.write(': keepalive\n\n');
+          } catch {
+            clearInterval(keepalive);
+            sseClients.delete(res);
+          }
+        }, 15000);
         req.on('close', () => {
+          clearInterval(keepalive);
           sseClients.delete(res);
+        });
+        return;
+      }
+
+      // Wireless client -> Main console broadcast relay (e.g. REQUEST_INITIAL_STATE)
+      if (pathname === '/api/broadcast' && req.method === 'POST') {
+        let body = '';
+        req.on('data', chunk => {
+          if (body.length < 256 * 1024) body += chunk.toString('utf8');
+        });
+        req.on('end', () => {
+          try {
+            const payload = JSON.parse(body);
+            if (payload && payload.type) {
+              if (payload.type !== 'REQUEST_INITIAL_STATE') {
+                broadcastToSseClients(payload);
+              }
+              const allWindows = [mainWindow, audienceWindow, stageWindow, ledWindow];
+              for (const win of allWindows) {
+                if (win && !win.isDestroyed()) {
+                  win.webContents.send('broadcast-payload', payload);
+                }
+              }
+            }
+          } catch {}
+          res.writeHead(200, {
+            'Content-Type': 'application/json',
+            'Access-Control-Allow-Origin': '*'
+          });
+          res.end('{"ok":true}');
         });
         return;
       }
@@ -173,7 +237,8 @@ function startLocalNetworkServer() {
       }
 
       const distDir = path.join(__dirname, '../dist');
-      let filePath = path.join(distDir, pathname);
+      const safeRel = pathname.replace(/^\/+/, '');
+      let filePath = path.join(distDir, safeRel);
 
       if (pathname === '/' || pathname.startsWith('/output')) {
         filePath = path.join(distDir, 'index.html');
@@ -186,13 +251,21 @@ function startLocalNetworkServer() {
 
         const ext = path.extname(filePath).toLowerCase();
         const mimeTypes = {
-          '.html': 'text/html',
-          '.js': 'text/javascript',
-          '.css': 'text/css',
-          '.json': 'application/json',
+          '.html': 'text/html; charset=utf-8',
+          '.js': 'text/javascript; charset=utf-8',
+          '.mjs': 'text/javascript; charset=utf-8',
+          '.css': 'text/css; charset=utf-8',
+          '.json': 'application/json; charset=utf-8',
           '.png': 'image/png',
           '.jpg': 'image/jpeg',
+          '.jpeg': 'image/jpeg',
+          '.webp': 'image/webp',
+          '.ico': 'image/x-icon',
           '.svg': 'image/svg+xml',
+          '.woff': 'font/woff',
+          '.woff2': 'font/woff2',
+          '.ttf': 'font/ttf',
+          '.otf': 'font/otf',
           '.mp4': 'video/mp4',
           '.webm': 'video/webm'
         };
@@ -203,12 +276,13 @@ function startLocalNetworkServer() {
             res.writeHead(500);
             res.end('Server Error');
           } else {
-            res.writeHead(200, { 
-              'Content-Type': contentType, 
+            res.writeHead(200, {
+              'Content-Type': contentType,
+              'Cache-Control': ext === '.html' ? 'no-cache' : 'public, max-age=3600',
               'Access-Control-Allow-Origin': '*',
               'Access-Control-Allow-Methods': 'GET, POST, OPTIONS'
             });
-            res.end(content, 'utf-8');
+            res.end(content);
           }
         });
       });
@@ -219,11 +293,20 @@ function startLocalNetworkServer() {
   });
 
   server.on('error', (err) => {
+    if (err.code === 'EADDRINUSE' && portIdx + 1 < CANDIDATE_PORTS.length) {
+      portIdx += 1;
+      const nextPort = CANDIDATE_PORTS[portIdx];
+      localNetworkPort = nextPort;
+      console.warn(`Port busy, retrying Local Network Output Server on port ${nextPort}`);
+      server.listen(nextPort, '0.0.0.0');
+      return;
+    }
     console.warn('Local network server port warning:', err.message);
   });
 
-  server.listen(PORT, '0.0.0.0', () => {
-    console.log(`Live Psalms Local Network Output Server running on http://0.0.0.0:${PORT}`);
+  localNetworkPort = CANDIDATE_PORTS[0];
+  server.listen(localNetworkPort, '0.0.0.0', () => {
+    console.log(`Live Psalms Local Network Output Server running on http://0.0.0.0:${localNetworkPort}`);
   });
 }
 
@@ -442,6 +525,10 @@ ipcMain.handle('get-connected-displays', async () => {
 
 ipcMain.handle('get-network-ip', () => {
   return getLocalIpAddresses();
+});
+
+ipcMain.handle('get-network-port', () => {
+  return localNetworkPort;
 });
 
 ipcMain.handle('get-window-status', () => ({
