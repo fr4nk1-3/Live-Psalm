@@ -1120,7 +1120,8 @@ ipcMain.handle('start-stream', async (_event, { rtmpUrl, resolution = '1920x1080
         String(targetEnc),
         copyVideo ? '1' : '0',
         String(delayMs),
-        typeof lut === 'string' ? lut.trim() : ''
+        typeof lut === 'string' ? lut.trim() : '',
+        hasAudio ? '1' : '0'
       ];
       activeStreamProcess = spawn(nativeBin, cArgs, { windowsHide: true });
       streamStopRequested = false;

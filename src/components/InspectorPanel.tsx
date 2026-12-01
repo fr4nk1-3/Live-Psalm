@@ -174,6 +174,42 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   onToggle={value => onUpdateTheme({ showTopZone: value })}
                   onChange={value => onUpdateTheme({ topFontSize: value })}
                 />
+                {showTop && (
+                  <div className="grid grid-cols-2 gap-2 pb-1">
+                    <Field label="Header font">
+                      <Select
+                        value={theme.topFontFamily || '__inherit__'}
+                        onValueChange={value =>
+                          onUpdateTheme({ topFontFamily: value === '__inherit__' ? '' : value })
+                        }
+                      >
+                        <SelectTrigger className="h-7 text-2xs" aria-label="Header font family">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="__inherit__">Match main font</SelectItem>
+                          {FONT_STACK.map(font => (
+                            <SelectItem key={font} value={font}>
+                              {font}
+                            </SelectItem>
+                          ))}
+                          {scopedFonts.map(font => (
+                            <SelectItem key={font.id} value={font.family}>
+                              {font.family}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </Field>
+                    <Field label="Header colour">
+                      <ColorField
+                        value={theme.topTextColor || theme.accentColor || '#ffffff'}
+                        onChange={value => onUpdateTheme({ topTextColor: value })}
+                        label="Header colour"
+                      />
+                    </Field>
+                  </div>
+                )}
                 <ZoneSizeRow
                   label="Main"
                   value={mainSize}
@@ -329,7 +365,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                       label="Text colour"
                     />
                   </Field>
-                  <Field label="Accent colour" hint="Used by the top band pill.">
+                  <Field label="Accent colour" hint="Default accent colour.">
                     <ColorField
                       value={theme.accentColor}
                       onChange={value => onUpdateTheme({ accentColor: value })}

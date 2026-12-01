@@ -185,6 +185,8 @@ export interface Theme {
    * whole frame for long lines.
    */
   topFontSize?: number; // max 70
+  topFontFamily?: string;
+  topTextColor?: string;
   bottomFontSize?: number; // max 70
   showTopZone?: boolean;
   showBottomZone?: boolean;

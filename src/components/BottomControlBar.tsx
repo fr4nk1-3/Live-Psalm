@@ -241,40 +241,28 @@ export const BottomControlBar: React.FC<BottomControlBarProps> = ({
 
   return (
     <footer className="z-30 flex h-14 shrink-0 items-center gap-3 border-t border-border bg-card px-3">
-      {/* Transport */}
+      {/* Live Stream */}
       <div className="flex shrink-0 items-center gap-1.5">
-        <Button variant="secondary" size="sm" onClick={onPrevSlide} title="Previous slide (↑)">
-          Previous
-        </Button>
-        <Button variant="live" size="sm" onClick={onGoLiveCurrent} className="px-4" title="Take the preview slide live (Enter)">
-          Go live
-        </Button>
-        <Button variant="secondary" size="sm" onClick={onNextSlide} title="Next slide (↓)">
-          Next
+        <Button
+          variant="live"
+          size="sm"
+          onClick={onOpenStreamSettings}
+          disabled={!onOpenStreamSettings}
+          className="gap-1.5 px-4"
+          title="Open Live Stream controls"
+        >
+          <span
+            className={cn(
+              'h-1.5 w-1.5 rounded-full',
+              streamLive ? 'animate-pulse bg-white' : 'bg-white/60'
+            )}
+            aria-hidden
+          />
+          {streamLive ? 'Live' : 'Go live'}
         </Button>
       </div>
 
       <Separator orientation="vertical" className="h-6" />
-
-      {/* Transition */}
-      <div className="hidden shrink-0 items-center gap-2 lg:flex">
-        <span className="field-label">Transition</span>
-        <Select
-          value={transition.type}
-          onValueChange={value => onChangeTransition({ type: value as TransitionType })}
-        >
-          <SelectTrigger className="h-7 w-[104px] text-xs capitalize" aria-label="Transition type">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {TRANSITIONS.map(type => (
-              <SelectItem key={type} value={type} className="capitalize">
-                {type}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-      </div>
 
       {/* Stream telemetry */}
       <button

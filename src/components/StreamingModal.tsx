@@ -143,6 +143,18 @@ export const StreamingModal: React.FC<StreamingModalProps> = ({
 
   React.useEffect(() => {
     if (!isOpen) return;
+    const savedEngine = localStorage.getItem('live_psalms_stream_engine');
+    if (savedEngine === 'copy' || savedEngine === 'webcodecs' || savedEngine === 'stable' || savedEngine === 'native-c') {
+      setEngine(savedEngine);
+    }
+    const savedEncoder = localStorage.getItem('live_psalms_stream_encoder');
+    if (savedEncoder) setEncoder(savedEncoder);
+    setAudioDelayMs(Number(localStorage.getItem('live_psalms_audio_delay_ms') || 0));
+    setMonitor(loadMonitorSettings());
+  }, [isOpen]);
+
+  React.useEffect(() => {
+    if (!isOpen) return;
     void audioOutputMonitor.apply(monitor, audio.deviceId, audio.gain, audio.muted);
   }, [isOpen, monitor, audio.deviceId, audio.gain, audio.muted]);
   React.useEffect(() => () => audioOutputMonitor.stop(), []);
@@ -511,42 +523,25 @@ export const StreamingModal: React.FC<StreamingModalProps> = ({
       return;
     }
 
-    const isNativeC = engine === 'native-c';
-    const isReencode = engine === 'native-c' || engine === 'stable';
+    const activeEngine = (() => {
+      const saved = localStorage.getItem('live_psalms_stream_engine');
+      return saved === 'copy' || saved === 'webcodecs' || saved === 'stable' || saved === 'native-c'
+        ? saved
+        : engine;
+    })();
+    const activeEncoder = localStorage.getItem('live_psalms_stream_encoder') || encoder;
+    const activeDelayMs = Number(localStorage.getItem('live_psalms_audio_delay_ms') || audioDelayMs || 0);
+    const activeMonitor = loadMonitorSettings();
+
+    const isNativeC = activeEngine === 'native-c';
+    const isReencode = activeEngine === 'native-c' || activeEngine === 'stable';
     streamStatus.begin(PLATFORMS[activePlatform].name);
     setStreamLog([
       `▶ Starting ${isNativeC ? 'Native C Engine (live_psalms_engine.c)' : 'Broadcast Scene'} stream to ${PLATFORMS[activePlatform].name}...`
     ]);
 
     try {
-      const result = await ipc.invoke('start-stream', {
-        rtmpUrl,
-        resolution: quality.res,
-        fps: quality.fps,
-        bitrate: streamBitrate,
-        platform: activePlatform,
-        mode: isNativeC ? 'native-c' : 'scene',
-        codec: preferredCodec,
-        reencode: isReencode,
-        hardwareEncoder: isReencode ? encoder : 'libx264',
-        lut: lutPath,
-        encoder,
-        audio: {
-          source: audio.source,
-          device: audioDevices.find(device => device.deviceId === audio.deviceId)?.label || audio.deviceId,
-          gain: audio.gain,
-          muted: audio.muted,
-          delayMs: audioDelayMs
-        }
-      });
-
-      if (!result.success) {
-        streamStatus.finish(result.error || 'Could not start the encoder.');
-        setStreamLog(prev => [...prev, `❌ Failed: ${result.error}`]);
-        return;
-      }
-
-      void audioOutputMonitor.apply(monitor, audio.deviceId, audio.gain, audio.muted);
+      void audioOutputMonitor.apply(activeMonitor, audio.deviceId, audio.gain, audio.muted);
       const sceneStream = canvas.captureStream(quality.fps);
       sceneStreamRef.current = sceneStream;
       const tracks: MediaStreamTrack[] = [...sceneStream.getVideoTracks()];
@@ -557,43 +552,117 @@ export const StreamingModal: React.FC<StreamingModalProps> = ({
       }
 
       if (audio.source === 'device' && sceneAudio.length === 0) {
-        const micRequest = navigator.mediaDevices
-          .getUserMedia({
-            audio: rawAudioConstraints(audio.deviceId || undefined),
-            video: false
-          })
-          .catch(() => null);
+        const acquireMic = async (): Promise<MediaStream | null> => {
+          try {
+            return await navigator.mediaDevices.getUserMedia({
+              audio: rawAudioConstraints(audio.deviceId || undefined),
+              video: false
+            });
+          } catch {
+            try {
+              return await navigator.mediaDevices.getUserMedia({
+                audio: rawAudioConstraints(),
+                video: false
+              });
+            } catch {
+              try {
+                return await navigator.mediaDevices.getUserMedia({
+                  audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+                  video: false
+                });
+              } catch {
+                return null;
+              }
+            }
+          }
+        };
+        const micRequest = acquireMic();
         const mic = await Promise.race([
           micRequest,
           new Promise<null>(resolve => setTimeout(() => resolve(null), 2500))
         ]);
         if (mic) {
           micStreamRef.current = mic;
-          const ctx = new AudioContext({ sampleRate: 48000 });
-          const src = ctx.createMediaStreamSource(mic);
-          const gain = ctx.createGain();
-          gain.gain.value = audio.muted ? 0 : audio.gain;
-          const dest = ctx.createMediaStreamDestination();
-          dest.channelCount = 2;
-          src.connect(gain);
-          gain.connect(dest);
-          if (ctx.state === 'suspended') void ctx.resume();
-          streamAudioCtxRef.current = ctx;
-          streamGainRef.current = gain;
-          tracks.push(...dest.stream.getAudioTracks());
+          const rawTracks = mic.getAudioTracks();
+          const needsGainGraph = audio.muted || Math.abs(audio.gain - 1) >= 0.01;
+          let addedProcessedAudio = false;
+          if (needsGainGraph) {
+            try {
+              const ctx = new AudioContext({ sampleRate: 48000 });
+              if (ctx.state === 'suspended') {
+                await Promise.race([
+                  ctx.resume(),
+                  new Promise<void>(resolve => setTimeout(resolve, 600))
+                ]);
+              }
+              if (ctx.state === 'running') {
+                const src = ctx.createMediaStreamSource(mic);
+                const gain = ctx.createGain();
+                gain.gain.value = audio.muted ? 0 : audio.gain;
+                const dest = ctx.createMediaStreamDestination();
+                dest.channelCount = 2;
+                src.connect(gain);
+                gain.connect(dest);
+                streamAudioCtxRef.current = ctx;
+                streamGainRef.current = gain;
+                tracks.push(...dest.stream.getAudioTracks());
+                addedProcessedAudio = true;
+              } else {
+                void ctx.close().catch(() => {});
+              }
+            } catch {
+              /* fall back to raw mic track */
+            }
+          }
+          if (!addedProcessedAudio && !audio.muted) {
+            tracks.push(...rawTracks);
+          }
+          if (rawTracks[0]?.label) {
+            setStreamLog(prev => [...prev, `🎤 Audio input: ${rawTracks[0].label}${audio.muted ? ' (muted)' : ''}`]);
+          }
         } else {
           micRequest.then(late => late?.getTracks().forEach(track => track.stop())).catch(() => {});
-          setStreamLog(prev => [...prev, '⚠ Starting without microphone audio.']);
+          setStreamLog(prev => [...prev, '⚠ Microphone unavailable — streaming with silent stereo audio track.']);
         }
       }
 
       const liveTracks = tracks.filter(track => track.readyState === 'live');
+      const hasAudio = liveTracks.some(track => track.kind === 'audio');
+
+      const result = await ipc.invoke('start-stream', {
+        rtmpUrl,
+        resolution: quality.res,
+        fps: quality.fps,
+        bitrate: streamBitrate,
+        platform: activePlatform,
+        mode: isNativeC ? 'native-c' : 'scene',
+        codec: preferredCodec,
+        reencode: isReencode,
+        hardwareEncoder: isReencode ? activeEncoder : 'libx264',
+        lut: lutPath,
+        encoder: activeEncoder,
+        hasAudio,
+        audio: {
+          source: audio.source,
+          device: audioDevices.find(device => device.deviceId === audio.deviceId)?.label || audio.deviceId,
+          gain: audio.gain,
+          muted: audio.muted,
+          delayMs: activeDelayMs
+        }
+      });
+
+      if (!result.success) {
+        stopCapture();
+        streamStatus.finish(result.error || 'Could not start the encoder.');
+        setStreamLog(prev => [...prev, `❌ Failed: ${result.error}`]);
+        return;
+      }
+
       setStreamLog(prev => [
         ...prev,
         `▶ Capture: ${liveTracks.filter(track => track.kind === 'video').length} video, ${liveTracks.filter(track => track.kind === 'audio').length} audio (${result.engine || 'ffmpeg'})`
       ]);
       const combined = new MediaStream(liveTracks);
-      const hasAudio = liveTracks.some(track => track.kind === 'audio');
       const candidates = hasAudio
         ? preferredCodec === 'h264'
           ? ['video/webm;codecs=h264,opus', 'video/webm;codecs=vp8,opus', 'video/webm']

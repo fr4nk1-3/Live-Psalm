@@ -389,9 +389,9 @@ export const SceneCanvas: React.FC<SceneCanvasProps> = React.memo(({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [browserKey, enableCamera]);
 
-  const renderPropsRef = React.useRef({ scene, slide, theme, scenesById, assets });
+  const renderPropsRef = React.useRef({ scene, slide, theme, scenesById, assets, sceneRole });
   const dirtyRef = React.useRef(true);
-  renderPropsRef.current = { scene, slide, theme, scenesById, assets };
+  renderPropsRef.current = { scene, slide, theme, scenesById, assets, sceneRole };
   dirtyRef.current = true;
 
   React.useEffect(() => {
@@ -399,15 +399,9 @@ export const SceneCanvas: React.FC<SceneCanvasProps> = React.memo(({
     let running = true;
     let lastPaint = 0;
 
-    const paint = (now: number) => {
-      if (!running) return;
-      frame = requestAnimationFrame(paint);
-      // Paint immediately when slide/scene/theme changes, otherwise pace at ~30fps
-      // so 1920x1080 canvas drawing never starves UI click handling.
-      if (!dirtyRef.current && now - lastPaint < 32) return;
+    const doPaint = (now: number) => {
       dirtyRef.current = false;
       lastPaint = now;
-
       const canvas = canvasRef.current;
       const context = canvas?.getContext('2d');
       if (canvas && context) {
@@ -430,10 +424,31 @@ export const SceneCanvas: React.FC<SceneCanvasProps> = React.memo(({
       }
     };
 
+    const paint = (now: number) => {
+      if (!running) return;
+      frame = requestAnimationFrame(paint);
+      const isBroadcast = renderPropsRef.current.sceneRole === 'broadcast';
+      // Broadcast & live canvases paint on every VSync (zero beat-frequency jitter, full 30+ fps to YouTube);
+      // preview canvases lock cleanly to every 2nd VSync (24ms threshold avoids 33ms/50ms judder).
+      if (!isBroadcast && !dirtyRef.current && now - lastPaint < 24) return;
+      doPaint(now);
+    };
+
+    // Keep the broadcast canvas pumping at 30fps even if requestAnimationFrame is throttled (e.g. window unfocused)
+    const bgTimer = window.setInterval(() => {
+      if (!running) return;
+      if (renderPropsRef.current.sceneRole !== 'broadcast') return;
+      const now = performance.now();
+      if (now - lastPaint >= 45) {
+        doPaint(now);
+      }
+    }, 33);
+
     frame = requestAnimationFrame(paint);
     return () => {
       running = false;
       cancelAnimationFrame(frame);
+      window.clearInterval(bgTimer);
     };
   }, []);
 

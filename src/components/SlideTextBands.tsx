@@ -139,15 +139,15 @@ export const SlideTextBands: React.FC<{
             {showTopZone && (slide.title || slide.sectionLabel) && (
               <div className="flex w-full shrink-0 items-start justify-center" style={{ maxHeight: '14%' }}>
                 <div
-                  className="whitespace-nowrap rounded-full font-black uppercase tracking-[0.22em]"
+                  className="whitespace-nowrap font-black uppercase tracking-[0.22em]"
                   style={{
                     fontSize: `${topZonePx}px`,
-                    fontFamily: theme.fontFamily,
-                    padding: '0.26em 0.66em',
-                    color: accent,
-                    border: `1px solid ${withAlpha(accent, farMode ? 0.75 : 0.55)}`,
-                    backgroundColor: withAlpha(accent, farMode ? 0.22 : 0.14),
-                    textShadow: farMode ? '0 4px 18px rgba(0,0,0,0.95)' : undefined
+                    fontFamily: theme.topFontFamily || theme.fontFamily,
+                    padding: '0.18em 0.25em',
+                    color: theme.topTextColor || accent,
+                    textShadow: farMode
+                      ? '0 4px 18px rgba(0,0,0,0.98), 0 2px 4px rgba(0,0,0,1)'
+                      : '0 3px 12px rgba(0,0,0,0.88)'
                   }}
                 >
                   {slide.title || slide.sectionLabel}

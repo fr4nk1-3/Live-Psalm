@@ -51,7 +51,7 @@ function mountNativeMjpegImage(entry: SharedMjpegStream, candidateUrls: string[]
 
   const img = document.createElement('img');
   img.crossOrigin = 'anonymous';
-  img.decoding = 'async';
+  img.decoding = 'sync';
   // Keep inside viewport with non-zero opacity and no negative z-index so Chromium's
   // native C++ MJPEG decoder never occlusion-culls or throttles frame updates.
   img.style.cssText =

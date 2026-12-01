@@ -653,6 +653,7 @@ static int cmd_stream_scene(int argc, char **argv) {
   int copy_video = (argc > 8) ? atoi(argv[8]) : 0;
   int delay_ms = (argc > 9) ? atoi(argv[9]) : 0;
   const char *lut_path = (argc > 10) ? argv[10] : "";
+  int has_audio = (argc > 11 && argv[11][0]) ? atoi(argv[11]) : 1;
 
   if (!rtmp_url[0]) {
     printf("{\"event\":\"state\",\"state\":\"error\",\"error\":\"Missing RTMP destination URL\"}\n");
@@ -716,6 +717,23 @@ static int cmd_stream_scene(int argc, char **argv) {
     args[a++] = "-i";
     args[a++] = "pipe:0";
 
+    if (!has_audio) {
+      args[a++] = "-f";
+      args[a++] = "lavfi";
+      args[a++] = "-i";
+      args[a++] = "anullsrc=channel_layout=stereo:sample_rate=48000";
+      args[a++] = "-map";
+      args[a++] = "0:v:0";
+      args[a++] = "-map";
+      args[a++] = "1:a:0";
+      args[a++] = "-shortest";
+    } else {
+      args[a++] = "-map";
+      args[a++] = "0:v:0";
+      args[a++] = "-map";
+      args[a++] = "0:a:0?";
+    }
+
     if (!copy_video) {
       args[a++] = "-fps_mode";
       args[a++] = "cfr";
@@ -723,8 +741,12 @@ static int cmd_stream_scene(int argc, char **argv) {
       args[a++] = "make_zero";
     }
 
-    if (lut_path && lut_path[0] && !copy_video) {
-      snprintf(lut_filter, sizeof(lut_filter), "lut3d=file='%s'", lut_path);
+    if (!copy_video) {
+      if (lut_path && lut_path[0]) {
+        snprintf(lut_filter, sizeof(lut_filter), "lut3d=file='%s',fps=%d", lut_path, fps);
+      } else {
+        snprintf(lut_filter, sizeof(lut_filter), "fps=%d", fps);
+      }
       args[a++] = "-vf";
       args[a++] = lut_filter;
     }
@@ -792,7 +814,6 @@ static int cmd_stream_scene(int argc, char **argv) {
     args[a++] = "-ac"; args[a++] = "2";
     args[a++] = "-y";
     args[a++] = "-rtmp_buffer"; args[a++] = "3000";
-    args[a++] = "-rtmp_live"; args[a++] = "live";
     args[a++] = "-f"; args[a++] = "flv";
     args[a++] = rtmp_url;
     args[a] = NULL;
@@ -1247,13 +1268,15 @@ typedef struct {
   uint8_t *latest_frame;
   size_t latest_len;
   size_t latest_cap;
+  uint8_t *wire_buf;
+  size_t wire_cap;
 } mjpeg_hub_t;
 
 static int send_nonblock_all(int fd, const uint8_t *data, size_t len) {
   size_t off = 0;
   int retries = 0;
   while (off < len) {
-    ssize_t n = send(fd, data + off, len - off, MSG_NOSIGNAL);
+    ssize_t n = send(fd, data + off, len - off, MSG_NOSIGNAL | MSG_DONTWAIT);
     if (n > 0) {
       off += (size_t)n;
       retries = 0;
@@ -1261,9 +1284,10 @@ static int send_nonblock_all(int fd, const uint8_t *data, size_t len) {
     }
     if (n < 0 && errno == EINTR) continue;
     if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-      if (off == 0) return 1; /* skip entire frame if client socket buffer is full */
-      if (++retries > 50) return -1; /* stalled mid-frame; drop client */
-      struct timespec ts = { 0, 1000000 }; /* 1 ms */
+      /* Only skip if ZERO bytes of this contiguous multipart frame were sent */
+      if (off == 0) return 1;
+      if (++retries > 100) return -1;
+      struct timespec ts = { 0, 500000 }; /* 0.5 ms */
       nanosleep(&ts, NULL);
       continue;
     }
@@ -1281,6 +1305,19 @@ static void mjpeg_hub_broadcast(mjpeg_hub_t *hub, const uint8_t *frame, size_t f
   );
   if (hdr_len <= 0) return;
 
+  size_t total_len = (size_t)hdr_len + frame_len + 2;
+  if (total_len > hub->wire_cap) {
+    uint8_t *nb = (uint8_t *)realloc(hub->wire_buf, total_len);
+    if (!nb) return;
+    hub->wire_buf = nb;
+    hub->wire_cap = total_len;
+  }
+  memcpy(hub->wire_buf, part_hdr, (size_t)hdr_len);
+  memcpy(hub->wire_buf + hdr_len, frame, frame_len);
+  hub->wire_buf[hdr_len + frame_len] = '\r';
+  hub->wire_buf[hdr_len + frame_len + 1] = '\n';
+
+  int snapshot[MJPEG_MAX_CLIENTS];
   pthread_mutex_lock(&hub->mu);
   if (frame_len > hub->latest_cap) {
     uint8_t *nb = (uint8_t *)realloc(hub->latest_frame, frame_len);
@@ -1293,19 +1330,22 @@ static void mjpeg_hub_broadcast(mjpeg_hub_t *hub, const uint8_t *frame, size_t f
     memcpy(hub->latest_frame, frame, frame_len);
     hub->latest_len = frame_len;
   }
+  for (int i = 0; i < MJPEG_MAX_CLIENTS; i++) snapshot[i] = hub->clients[i];
+  pthread_mutex_unlock(&hub->mu);
 
   for (int i = 0; i < MJPEG_MAX_CLIENTS; i++) {
-    int cfd = hub->clients[i];
+    int cfd = snapshot[i];
     if (cfd < 0) continue;
-    int r = send_nonblock_all(cfd, (const uint8_t *)part_hdr, (size_t)hdr_len);
-    if (r == 0) r = send_nonblock_all(cfd, frame, frame_len);
-    if (r == 0) r = send_nonblock_all(cfd, (const uint8_t *)"\r\n", 2);
+    int r = send_nonblock_all(cfd, hub->wire_buf, total_len);
     if (r < 0) {
-      close(cfd);
-      hub->clients[i] = -1;
+      pthread_mutex_lock(&hub->mu);
+      if (hub->clients[i] == cfd) {
+        close(cfd);
+        hub->clients[i] = -1;
+      }
+      pthread_mutex_unlock(&hub->mu);
     }
   }
-  pthread_mutex_unlock(&hub->mu);
 }
 
 static void *mjpeg_accept_thread(void *arg) {
@@ -1323,7 +1363,7 @@ static void *mjpeg_accept_thread(void *arg) {
 
     int nodelay = 1;
     setsockopt(cfd, IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof(nodelay));
-    int sndbuf = 512 * 1024;
+    int sndbuf = 2 * 1024 * 1024;
     setsockopt(cfd, SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof(sndbuf));
     struct timeval rtv = { 1, 0 };
     setsockopt(cfd, SOL_SOCKET, SO_RCVTIMEO, &rtv, sizeof(rtv));
@@ -1601,6 +1641,7 @@ static int cmd_mjpeg_http(int argc, char **argv) {
     if (hub.clients[i] >= 0) close(hub.clients[i]);
   }
   free(hub.latest_frame);
+  free(hub.wire_buf);
   pthread_mutex_unlock(&hub.mu);
   pthread_mutex_destroy(&hub.mu);
   close(lfd);
