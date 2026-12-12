@@ -58,18 +58,19 @@ export const SlideTextBands: React.FC<{
   // Fit the 16:9 design space inside the frame without stretching or cropping.
   const scale = frame.width && frame.height ? Math.min(frame.width / 1920, frame.height / 1080) : 0;
 
-  const mainZonePx = Math.min(200, Math.max(24, Math.round(theme.fontSize || 140)));
+  const mainZonePx = Math.min(200, Math.max(24, Math.round(theme.fontSize || 120)));
   const topZonePx = Math.min(70, Math.max(8, Math.round(theme.topFontSize ?? 50)));
   const bottomZonePx = Math.min(70, Math.max(8, Math.round(theme.bottomFontSize ?? 35)));
   const showTopZone = theme.showTopZone !== false;
   const showBottomZone = theme.showBottomZone !== false;
+  const mainVerticalAlign = theme.mainVerticalAlign || 'middle';
   const isPureMediaSlide = !!(slide && slide.backgroundUrl && !slide.content?.trim());
 
   const sizing = useMemo(
     () =>
       getOutputFontSize(
         slide?.content || '',
-        ((theme.fontSize || 140) / 1920) * 100,
+        ((theme.fontSize || 120) / 1920) * 100,
         1920,
         farMode ? 'far' : 'near'
       ),
@@ -156,8 +157,16 @@ export const SlideTextBands: React.FC<{
 
             <div
               ref={mainContainerRef}
-              className="flex w-full flex-1 flex-col items-center justify-center overflow-hidden"
-              style={{ minHeight: 0 }}
+              className="flex w-full flex-1 flex-col items-center overflow-hidden"
+              style={{
+                minHeight: 0,
+                justifyContent:
+                  mainVerticalAlign === 'top'
+                    ? 'flex-start'
+                    : mainVerticalAlign === 'bottom'
+                    ? 'flex-end'
+                    : 'center'
+              }}
             >
               <div
                 ref={mainTextRef}

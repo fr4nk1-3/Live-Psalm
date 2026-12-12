@@ -1,5 +1,6 @@
 import { Slide, Theme } from '../types/presentation';
 import { resolveSource } from './assetUrls';
+import { drawPresentationSlideIntoFrame } from '../presentation/raster';
 import {
   BrowserElement,
   CaptureElement,
@@ -143,7 +144,12 @@ function drawTextElement(ctx: CanvasRenderingContext2D, element: TextElement, co
 
   const lineHeight = fontSize * element.lineHeight;
   const blockHeight = lines.length * lineHeight;
-  const startY = frame.y + frame.height / 2 - blockHeight / 2 + lineHeight / 2;
+  const startY =
+    element.verticalAlign === 'top'
+      ? frame.y + element.padding + lineHeight / 2
+      : element.verticalAlign === 'bottom'
+      ? frame.y + frame.height - element.padding - blockHeight + lineHeight / 2
+      : frame.y + frame.height / 2 - blockHeight / 2 + lineHeight / 2;
   const x =
     element.align === 'left'
       ? frame.x + element.padding
@@ -303,6 +309,15 @@ function drawPresentationElement(
   roundedPath(ctx, frame.x, frame.y, frame.width, frame.height, element.radius);
   ctx.clip();
 
+  // A presentation slide carries a self-contained design snapshot. Draw the
+  // whole composition (background, text, images, shapes) so the broadcast feed
+  // matches the editor instead of falling back to text-only lyrics.
+  if (slide?.presentation) {
+    drawPresentationSlideIntoFrame(ctx, slide.presentation, frame, element.fit, context.assets);
+    ctx.restore();
+    return;
+  }
+
   if (element.showBackground) {
     const background = slide?.backgroundUrl;
     const image = background ? getImage(background) : null;
@@ -346,6 +361,7 @@ function drawPresentationElement(
     fontWeight: context.theme.fontWeight || '600',
     color: context.theme.textColor || '#ffffff',
     align: context.theme.align || 'center',
+    verticalAlign: context.theme.mainVerticalAlign || 'middle',
     lineHeight: 1.25,
     letterSpacing: 0,
     shadow: true,
@@ -372,6 +388,7 @@ function drawPresentationElement(
       fontSize: Math.max(16, Math.round(frame.height * 0.055)),
       color: 'rgba(255,255,255,0.75)',
       shadow: true,
+      verticalAlign: 'middle',
       lineHeight: 1.2
     };
     drawTextElement(ctx, reference, context);
@@ -455,8 +472,34 @@ export function drawScene(
 
   drawBackground(ctx, scene, scene.canvas.width, scene.canvas.height);
 
+  // Saved broadcast scenes commonly express the live slide as two bound text
+  // elements. A presentation slide, however, is a complete design. When such a
+  // slide is live and the scene has no explicit presentation element, paint the
+  // design full-frame and suppress the duplicate bound text, so the stream
+  // exactly matches the editor (and the Audience output).
+  const presentation = context.slide?.presentation;
+  const hasPresentationElement = scene.elements.some(element => element.type === 'presentation');
+  const paintPresentationFallback = Boolean(presentation && !hasPresentationElement);
+  if (paintPresentationFallback && presentation) {
+    drawPresentationSlideIntoFrame(
+      ctx,
+      presentation,
+      { x: 0, y: 0, width: scene.canvas.width, height: scene.canvas.height },
+      'contain',
+      context.assets
+    );
+  }
+
   const ordered = [...scene.elements].filter(element => element.visible).sort((a, b) => a.zIndex - b.zIndex);
   for (const element of ordered) {
+    if (
+      paintPresentationFallback &&
+      element.type === 'text' &&
+      element.binding &&
+      element.binding.startsWith('slide.')
+    ) {
+      continue;
+    }
     ctx.save();
     const opacity = element.frame.opacity ?? 1;
     ctx.globalAlpha = opacity;

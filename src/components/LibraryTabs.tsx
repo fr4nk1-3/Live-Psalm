@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Song, MediaAsset, Theme, AnnouncementItem, QuickPinnedItem, Slide, PlaylistItem } from '../types/presentation';
 import { StorageService, CustomBibleTranslation } from '../services/storage';
 import { OnlineBibleApiService, OnlineBibleVersion } from '../services/onlineBibleApi';
@@ -8,7 +8,7 @@ import { BibleVersionModal, getBibleLanguageGroup, LanguageGroup } from './Bible
 import { getLocalizedBookName } from '../lib/bibleLanguages';
 import { BibleBrowser } from './BibleBrowser';
 import { SongEditorModal } from './SongEditorModal';
-import { Check, ChevronDown, MoreHorizontal, Play, Search, X } from 'lucide-react';
+import { Check, ChevronDown, FilePlus2, MoreHorizontal, Play, Search, Upload, X } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { Button } from './ui/button';
 import { Input } from './ui/input';
@@ -35,6 +35,12 @@ import {
   DialogTitle
 } from './ui/dialog';
 import { EmptyState, ListHeader } from './ui/primitives';
+import { usePresentationLibrary, presentationLibrary } from '../presentation/store';
+import { PresentationSlideView } from '../presentation/PresentationSlideView';
+import { TICKER_TARGET_OPTIONS } from '../services/tickerTargets';
+import type { TickerTarget } from '../types/presentation';
+
+export type LibraryTab = 'songs' | 'bible' | 'announcements' | 'media' | 'themes' | 'presentations';
 
 const QUICK_BIBLE_VERSIONS = [
   { id: 'bible-eng-nkjv', abbr: 'NKJV', lang: 'EN' },
@@ -100,7 +106,11 @@ interface LibraryTabsProps {
   onSetVideoBackgroundForItem?: (media: MediaAsset) => void;
   /** Set video as the persistent global background behind the entire service */
   onSetGlobalVideoBackground?: (media: MediaAsset) => void;
+  /** Apply a theme preset to the whole service. */
   onSelectTheme: (themeId: string) => void;
+  /** Screens that show the live ticker crawl. */
+  tickerTargets: TickerTarget[];
+  onChangeTickerTargets: (targets: TickerTarget[]) => void;
   onGoLiveWithSlide: (slide: any) => void;
   /** Load a scripture verse into Preview without taking it to air */
   onPreviewSlide?: (slide: any) => void;
@@ -116,6 +126,14 @@ interface LibraryTabsProps {
   onAddNewSong: (song: Song) => void;
   onUpdateSong: (song: Song) => void;
   onDeleteSong: (songId: string) => void;
+  activeTab?: LibraryTab;
+  onActiveTabChange?: (tab: LibraryTab) => void;
+  /** Saved presentation ids currently represented in the service. */
+  presentationIdsInService?: string[];
+  onAddPresentationToService: (presentationId: string) => void;
+  onEditPresentation: (presentationId: string) => void;
+  onNewPresentation: () => void;
+  onDeletePresentation: (presentationId: string) => void;
 }
 
 export const LibraryTabs: React.FC<LibraryTabsProps> = ({
@@ -151,6 +169,8 @@ export const LibraryTabs: React.FC<LibraryTabsProps> = ({
   onSetVideoBackgroundForItem,
   onSetGlobalVideoBackground,
   onSelectTheme,
+  tickerTargets,
+  onChangeTickerTargets,
   onGoLiveWithSlide,
   onPreviewSlide,
   activeLowerThirdText = null,
@@ -158,9 +178,47 @@ export const LibraryTabs: React.FC<LibraryTabsProps> = ({
   onTriggerLowerThirdAnnouncement,
   onAddNewSong,
   onUpdateSong,
-  onDeleteSong
+  onDeleteSong,
+  activeTab: controlledTab,
+  onActiveTabChange,
+  presentationIdsInService = [],
+  onAddPresentationToService,
+  onEditPresentation,
+  onNewPresentation,
+  onDeletePresentation
 }) => {
-  const [activeTab, setActiveTab] = useState<'songs' | 'bible' | 'announcements' | 'media' | 'themes'>('songs');
+  const [localTab, setLocalTab] = useState<LibraryTab>('songs');
+  const activeTab = controlledTab ?? localTab;
+  const setActiveTab = onActiveTabChange ?? setLocalTab;
+  const [presentationSearch, setPresentationSearch] = useState('');
+  const presentationImportRef = useRef<HTMLInputElement | null>(null);
+  const presentationLibraryState = usePresentationLibrary();
+  const savedPresentations = [...presentationLibraryState.presentations].sort(
+    (a, b) => b.updatedAt - a.updatedAt
+  );
+  const filteredPresentations = savedPresentations.filter(document =>
+    document.title.toLowerCase().includes(presentationSearch.trim().toLowerCase())
+  );
+  const presentationsInService = new Set(presentationIdsInService);
+
+  const importPresentationFile = async (file: File) => {
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      const fallbackName = file.name
+        .replace(/\.lppresentation\.json$/i, '')
+        .replace(/\.json$/i, '');
+      const document = presentationLibrary.importDocument(parsed, fallbackName);
+      if (!document) throw new Error('The file is not a Live Psalms presentation.');
+      setPresentationSearch('');
+    } catch (error) {
+      window.alert(
+        error instanceof Error
+          ? `Could not import that presentation: ${error.message}`
+          : 'Could not import that presentation file.'
+      );
+    }
+  };
   const [mediaSubMode, setMediaSubMode] = useState<'backgrounds' | 'foreground'>('backgrounds');
   const [mediaSearch, setMediaSearch] = useState('');
   const [bgTargetScope, setBgTargetScope] = useState<'global' | 'item' | 'slide'>('global');
@@ -185,6 +243,14 @@ export const LibraryTabs: React.FC<LibraryTabsProps> = ({
   const [annTitle, setAnnTitle] = useState('');
   const [annSubtitle, setAnnSubtitle] = useState('');
   const [annContent, setAnnContent] = useState('');
+
+  const toggleTickerTarget = (target: TickerTarget) => {
+    onChangeTickerTargets(
+      tickerTargets.includes(target)
+        ? tickerTargets.filter(id => id !== target)
+        : [...tickerTargets, target]
+    );
+  };
 
   const handleSaveAnnouncement = () => {
     if (!annTitle.trim() || !annContent.trim()) {
@@ -936,21 +1002,29 @@ export const LibraryTabs: React.FC<LibraryTabsProps> = ({
     <aside className="panel w-[300px] shrink-0 border-r border-border">
       <Tabs
         value={activeTab}
-        onValueChange={(value) =>
-          setActiveTab(value as 'songs' | 'bible' | 'announcements' | 'media' | 'themes')
-        }
+        onValueChange={(value) => setActiveTab(value as LibraryTab)}
         className="flex min-h-0 flex-1 flex-col"
       >
         <div className="flex h-11 shrink-0 items-stretch border-b border-border px-3">
-          <TabsList variant="underline" className="grid h-full w-full grid-cols-5 gap-0 border-b-0">
+          <TabsList
+            variant="underline"
+            className="grid h-full w-full grid-cols-6 gap-0 border-b-0"
+          >
             {[
-              { value: 'songs', label: 'Songs' },
-              { value: 'bible', label: 'Bible' },
-              { value: 'announcements', label: 'Ticker' },
-              { value: 'media', label: 'Media' },
-              { value: 'themes', label: 'Themes' }
+              { value: 'songs', label: 'Songs', title: 'Songs' },
+              { value: 'bible', label: 'Bible', title: 'Bible' },
+              { value: 'presentations', label: 'Slides', title: 'Presentations' },
+              { value: 'announcements', label: 'Ticker', title: 'Ticker announcements' },
+              { value: 'media', label: 'Media', title: 'Media' },
+              { value: 'themes', label: 'Themes', title: 'Themes' }
             ].map(tab => (
-              <TabsTrigger key={tab.value} value={tab.value} variant="underline" className="px-0 text-[11px]">
+              <TabsTrigger
+                key={tab.value}
+                value={tab.value}
+                variant="underline"
+                className="min-w-0 overflow-hidden px-0 text-[10px]"
+                title={tab.title}
+              >
                 {tab.label}
               </TabsTrigger>
             ))}
@@ -1360,33 +1434,48 @@ export const LibraryTabs: React.FC<LibraryTabsProps> = ({
 
             return (
               <>
-                {activeLowerThirdText && (
-                  <div className="rounded-sm border border-live/40 bg-live/10 px-2 py-1.5">
-                    <div className="flex items-center gap-2">
-                      <Badge variant="live" className="shrink-0">
-                        Live
-                      </Badge>
-                      <span className="min-w-0 flex-1 truncate text-2xs font-medium">
-                        {activeLowerThirdText.title || 'Announcement'}
-                      </span>
-                      {onClearLowerThirdAnnouncement && (
-                        <Button
-                          size="xs"
-                          variant="ghost"
-                          className="h-6 px-1.5"
-                          onClick={onClearLowerThirdAnnouncement}
-                        >
-                          Stop
-                        </Button>
-                      )}
+                <div className="space-y-1.5 rounded-sm border border-border bg-background/40 p-2">
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <p className="text-[11px] font-medium">Where the ticker shows</p>
+                      <p className="text-2xs text-muted-foreground">
+                        Pick the screens that receive the live crawl.
+                      </p>
                     </div>
-                    {activeLowerThirdText.content ? (
-                      <div className="mt-1 truncate text-2xs text-muted-foreground">
-                        {activeLowerThirdText.content}
-                      </div>
-                    ) : null}
+                    <span className="shrink-0 text-2xs text-muted-foreground">
+                      {tickerTargets.length === 0 ? 'Hidden' : `${tickerTargets.length} of 4`}
+                    </span>
                   </div>
-                )}
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {TICKER_TARGET_OPTIONS.map(option => {
+                      const active = tickerTargets.includes(option.id);
+                      return (
+                        <button
+                          key={option.id}
+                          type="button"
+                          onClick={() => toggleTickerTarget(option.id)}
+                          aria-pressed={active}
+                          title={`${option.label} — ${option.hint}`}
+                          data-testid={`ticker-target-${option.id}`}
+                          className={cn(
+                            'flex flex-col items-start rounded-sm border px-1.5 py-1 text-left transition-colors',
+                            active
+                              ? 'border-foreground/30 bg-accent text-accent-foreground'
+                              : 'border-border text-muted-foreground hover:border-ring/60 hover:text-foreground'
+                          )}
+                        >
+                          <span className="text-2xs font-medium">{option.label}</span>
+                          <span className="text-[10px] text-muted-foreground">{option.hint}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {tickerTargets.length === 0 && (
+                    <p className="text-2xs text-amber-500">
+                      No screen is selected, so the ticker will stay hidden.
+                    </p>
+                  )}
+                </div>
 
                 <div className="flex items-center gap-2">
                   <div className="relative flex-1">
@@ -2028,6 +2117,182 @@ export const LibraryTabs: React.FC<LibraryTabsProps> = ({
           })()}
         </TabsContent>
 
+        {/* PRESENTATIONS */}
+        <TabsContent value="presentations" className="flex-1 space-y-3 overflow-y-auto p-3">
+          <div className="space-y-2">
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+              <Input
+                type="text"
+                placeholder="Search presentations"
+                value={presentationSearch}
+                onChange={e => setPresentationSearch(e.target.value)}
+                className="h-8 pl-7 text-xs"
+                aria-label="Search presentations"
+              />
+            </div>
+            <div className="flex items-center gap-2">
+              <Button
+                size="xs"
+                className="flex-1"
+                onClick={onNewPresentation}
+                title="Create a presentation and open the editor"
+              >
+                <FilePlus2 className="mr-1 h-3.5 w-3.5" /> New
+              </Button>
+              <Button
+                size="xs"
+                variant="secondary"
+                className="flex-1"
+                onClick={() => presentationImportRef.current?.click()}
+                title="Import a presentation JSON file"
+              >
+                <Upload className="mr-1 h-3.5 w-3.5" /> Import
+              </Button>
+            </div>
+            <input
+              ref={presentationImportRef}
+              type="file"
+              accept=".json,.lppresentation.json,application/json"
+              className="hidden"
+              onChange={event => {
+                const file = event.target.files?.[0];
+                event.target.value = '';
+                if (file) void importPresentationFile(file);
+              }}
+            />
+          </div>
+
+          <p className="text-2xs leading-relaxed text-muted-foreground">
+            Select a slide deck to add its slides to the service. Click a slide to preview it;
+            double-click to take it live.
+          </p>
+
+          {filteredPresentations.length === 0 ? (
+            <EmptyState
+              title={
+                savedPresentations.length === 0
+                  ? 'No presentations yet'
+                  : 'No matching presentations'
+              }
+              description={
+                savedPresentations.length === 0
+                  ? 'Create a presentation to build title, scripture, announcement or sermon slides.'
+                  : 'Try a different title.'
+              }
+              action={
+                savedPresentations.length === 0 ? (
+                  <Button size="xs" onClick={onNewPresentation}>
+                    New presentation
+                  </Button>
+                ) : undefined
+              }
+            />
+          ) : (
+            <>
+              <ListHeader>
+                {filteredPresentations.length}{' '}
+                {filteredPresentations.length === 1 ? 'slide deck' : 'slide decks'}
+              </ListHeader>
+              <div className="divide-y divide-border/70 border-t border-border/70">
+                {filteredPresentations.map(presentation => {
+                  const firstSlide = presentation.slides[0];
+                  const inService = presentationsInService.has(presentation.id);
+                  return (
+                    <div
+                      key={presentation.id}
+                      onClick={() => onAddPresentationToService(presentation.id)}
+                      className="group flex cursor-pointer items-center gap-2.5 px-1 py-2 transition-colors hover:bg-accent/60"
+                      title={`Add “${presentation.title}” to the service`}
+                    >
+                      <div className="relative h-[54px] w-[96px] shrink-0 overflow-hidden rounded border border-border bg-black">
+                        {firstSlide ? (
+                          <PresentationSlideView
+                            slide={{
+                              width: presentation.canvas.width,
+                              height: presentation.canvas.height,
+                              background: firstSlide.background,
+                              objects: firstSlide.objects
+                            }}
+                            mediaList={media}
+                            videoMode="poster"
+                          />
+                        ) : null}
+                      </div>
+
+                      <div className="min-w-0 flex-1">
+                        <div className="flex min-w-0 items-center gap-1.5">
+                          <span className="truncate text-xs font-medium" title={presentation.title}>
+                            {presentation.title}
+                          </span>
+                          {inService && (
+                            <span
+                              className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-400"
+                              role="img"
+                              aria-label="Already in the service"
+                              title="Already in the service"
+                            />
+                          )}
+                        </div>
+                        <div className="truncate text-2xs text-muted-foreground">
+                          {presentation.slides.length}{' '}
+                          {presentation.slides.length === 1 ? 'slide' : 'slides'} · Updated{' '}
+                          {new Intl.DateTimeFormat(undefined, {
+                            dateStyle: 'medium',
+                            timeStyle: 'short'
+                          }).format(new Date(presentation.updatedAt))}
+                        </div>
+                      </div>
+
+                      <DropdownMenu>
+                        <DropdownMenuTrigger asChild>
+                          <Button
+                            size="icon-xs"
+                            variant="ghost"
+                            className="shrink-0"
+                            title="Presentation options"
+                            aria-label={`Options for ${presentation.title}`}
+                            onClick={event => event.stopPropagation()}
+                          >
+                            <MoreHorizontal className="h-3.5 w-3.5" />
+                          </Button>
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent
+                          align="end"
+                          className="w-52"
+                          onClick={event => event.stopPropagation()}
+                        >
+                          <DropdownMenuItem onSelect={() => onEditPresentation(presentation.id)}>
+                            Edit presentation
+                          </DropdownMenuItem>
+                          <DropdownMenuItem onSelect={() => onAddPresentationToService(presentation.id)}>
+                            Add to service
+                          </DropdownMenuItem>
+                          <DropdownMenuSeparator />
+                          <DropdownMenuItem
+                            className="text-destructive focus:bg-destructive/10 focus:text-destructive"
+                            onSelect={() => {
+                              if (
+                                window.confirm(
+                                  `Delete “${presentation.title}” from the presentation library?`
+                                )
+                              ) {
+                                onDeletePresentation(presentation.id);
+                              }
+                            }}
+                          >
+                            Delete presentation
+                          </DropdownMenuItem>
+                        </DropdownMenuContent>
+                      </DropdownMenu>
+                    </div>
+                  );
+                })}
+              </div>
+            </>
+          )}
+        </TabsContent>
+
         {/* THEMES */}
         <TabsContent value="themes" className="flex-1 space-y-3 overflow-y-auto p-3">
           <ListHeader
@@ -2035,7 +2300,7 @@ export const LibraryTabs: React.FC<LibraryTabsProps> = ({
               <span className="tabular text-2xs text-muted-foreground">{themes.length} presets</span>
             }
           >
-            Global themes
+            Themes
           </ListHeader>
 
           {themes.length === 0 ? (
@@ -2059,7 +2324,7 @@ export const LibraryTabs: React.FC<LibraryTabsProps> = ({
                       type="button"
                       onClick={() => onSelectTheme(t.id)}
                       aria-pressed={isSelected}
-                      title={t.name}
+                      title={`Apply ${t.name} to the whole service`}
                       className="relative block aspect-video w-full overflow-hidden rounded-t-sm bg-background text-left"
                     >
                       {t.backgroundUrl && (
@@ -2099,10 +2364,6 @@ export const LibraryTabs: React.FC<LibraryTabsProps> = ({
                           {isSelected && (
                             <Check className="h-3 w-3 shrink-0 text-muted-foreground" />
                           )}
-                        </div>
-                        <div className="truncate text-2xs text-muted-foreground">
-                          {t.fontSize}px · {t.align}
-                          {t.lowerThirdStyle ? ' · lower third' : ''}
                         </div>
                       </div>
                       <span

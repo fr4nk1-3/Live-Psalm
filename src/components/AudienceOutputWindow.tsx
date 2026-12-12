@@ -1,13 +1,16 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Slide, Theme, EmergencyState, TransitionSettings, AudienceAlert, AudienceViewMode } from '../types/presentation';
+import { Slide, Theme, EmergencyState, TransitionSettings, AudienceAlert, AudienceViewMode, TickerTarget } from '../types/presentation';
 import { BroadcastService, BroadcastPayload } from '../services/broadcast';
 import { runViewTransition, supportsViewTransitions } from '../services/transitions';
 import { StorageService } from '../services/storage';
+import { normaliseTickerTargets, tickerTargetsFromSettings } from '../services/tickerTargets';
+import { resolveThemeForSlide } from '../services/themeScope';
 import { Flame, Megaphone, Bell } from 'lucide-react';
 import { SlideTextBands } from './SlideTextBands';
 import { useAutoFitFontSize } from '../utils/useAutoFitFontSize';
 import { FullscreenVideoPlayer } from './FullscreenVideoPlayer';
 import { AudienceCameraLayer } from './AudienceCameraLayer';
+import { PresentationLiveView } from '../presentation/PresentationSlideView';
 function isVideoUrl(url?: string | null, bgType?: Slide['backgroundType']): boolean {
   if (!url) return false;
   if (bgType === 'video') return true;
@@ -57,17 +60,32 @@ export const AudienceOutputWindow: React.FC = () => {
       return null;
     }
   });
+  const [tickerTargets, setTickerTargets] = useState<TickerTarget[]>(() =>
+    tickerTargetsFromSettings(StorageService.getSettings())
+  );
   const [theme, setTheme] = useState<Theme>(() => {
     try {
       const saved = StorageService.getSavedData();
-      const matched = saved.themes.find((t: Theme) => t.id === saved.activeThemeId) || saved.themes[0];
-      if (matched) return matched;
+      let savedSlide: Slide | null = null;
+      try {
+        const raw = localStorage.getItem('live_psalms_live_slide_v1');
+        savedSlide = raw ? JSON.parse(raw) : null;
+      } catch {}
+      return resolveThemeForSlide(
+        saved.themes,
+        {
+          activeThemeId: saved.activeThemeId,
+          bibleOverrides: saved.bibleOverrides,
+          songOverrides: saved.songOverrides
+        },
+        savedSlide
+      );
     } catch {}
     return {
       id: 'default',
       name: 'Modern Worship',
       fontFamily: 'Inter',
-      fontSize: 52,
+      fontSize: 120,
       fontWeight: '800',
       textColor: '#ffffff',
       align: 'center',
@@ -309,6 +327,7 @@ export const AudienceOutputWindow: React.FC = () => {
       if (payload.type === 'APP_SETTINGS_UPDATE' && payload.appSettings) {
         setAudienceViewMode(payload.appSettings.audienceViewMode || 'near');
         setAudienceMinFontSize(Math.max(100, payload.appSettings.audienceMinFontSize ?? 100));
+        setTickerTargets(normaliseTickerTargets(payload.appSettings.tickerTargets));
       }
       if (payload.type === 'COUNTDOWN_UPDATE') {
         setCountdownState(prev => ({
@@ -345,6 +364,7 @@ export const AudienceOutputWindow: React.FC = () => {
           const parsed = e.newValue ? JSON.parse(e.newValue) : null;
           setAudienceViewMode(parsed?.audienceViewMode || 'near');
           setAudienceMinFontSize(Math.max(100, parsed?.audienceMinFontSize ?? 100));
+          setTickerTargets(normaliseTickerTargets(parsed?.tickerTargets));
         } catch (err) {}
       }
     };
@@ -353,6 +373,7 @@ export const AudienceOutputWindow: React.FC = () => {
       if (detail) {
         setAudienceViewMode(detail.audienceViewMode || 'near');
         setAudienceMinFontSize(Math.max(100, detail.audienceMinFontSize ?? 100));
+        setTickerTargets(normaliseTickerTargets(detail.tickerTargets));
       }
     };
     window.addEventListener('storage', handleStorage);
@@ -419,6 +440,8 @@ export const AudienceOutputWindow: React.FC = () => {
 
   // Compute font style for current slide content
   const isFarMode = audienceViewMode === 'far';
+  // The ticker only shows here when the operator picked the audience screen.
+  const showTicker = Boolean(lowerThirdAnnouncement) && tickerTargets.includes('audience');
 
   const bannerFittedPx = useAutoFitFontSize(
     bannerContainerRef,
@@ -432,7 +455,7 @@ export const AudienceOutputWindow: React.FC = () => {
       theme.lowerThirdStyle,
       theme.fontFamily,
       audienceViewMode,
-      !!lowerThirdAnnouncement
+      showTicker
     ],
     { minPx: 18, maxPx: isFarMode ? 96 : 74, startVw: isFarMode ? 4.4 : 3.4 }
   );
@@ -646,6 +669,17 @@ export const AudienceOutputWindow: React.FC = () => {
             );
           })()}
 
+          {/* ── PRESENTATION EDITOR SLIDE ── */}
+          {liveSlide?.presentation &&
+            !emergency.isClear &&
+            !showFullSlideCountdown &&
+            !fullscreenVideoUrl &&
+            !(theme.audienceCameraEnabled && theme.audienceCameraMode === 'camera_only') && (
+              <div className="absolute inset-0 z-20">
+                <PresentationLiveView payload={liveSlide.presentation} className="absolute inset-0" />
+              </div>
+            )}
+
           {/* ── FULL-SLIDE COUNTDOWN MODE ── */}
           {showFullSlideCountdown && (
             <div className="absolute inset-0 z-30 flex flex-col items-center justify-center text-center px-[6vw] animate-slide-fade">
@@ -689,7 +723,7 @@ export const AudienceOutputWindow: React.FC = () => {
           )}
 
           {/* MAIN CONTENT — only shown for text slides (hidden in Camera Only mode) */}
-          {!emergency.isClear && !showFullSlideCountdown && !(theme.audienceCameraEnabled && theme.audienceCameraMode === 'camera_only') && liveSlide && !isPureMediaSlide && (() => {
+          {!emergency.isClear && !showFullSlideCountdown && !(theme.audienceCameraEnabled && theme.audienceCameraMode === 'camera_only') && liveSlide && !isPureMediaSlide && !liveSlide.presentation && (() => {
             const layout = theme.projectorLayout || (theme.lowerThirdStyle ? 'lower_third' : 'centered');
             const isBanner = layout === 'lower_third' || layout === 'top_banner';
             const isSplit = layout === 'split_left' || layout === 'split_right';
@@ -701,7 +735,7 @@ export const AudienceOutputWindow: React.FC = () => {
               key={liveSlide.id}
               style={{ animationDuration: `${transition.durationMs}ms` }}
               className={`absolute inset-0 z-20 flex flex-col ${contentPadding} ${
-                lowerThirdAnnouncement ? 'pb-[11vh]' : ''
+                showTicker ? 'pb-[11vh]' : ''
               } ${getTransitionClass()}`}
             >
 
@@ -795,7 +829,7 @@ export const AudienceOutputWindow: React.FC = () => {
           )}
 
           {/* ── LOWER THIRD ANNOUNCEMENT CRAWL ── */}
-          {lowerThirdAnnouncement && (
+          {showTicker && lowerThirdAnnouncement && (
             <div
               className="absolute bottom-0 left-0 right-0 z-30 bg-[#070b15]/95 border-t border-white/15 flex items-center overflow-hidden animate-slide-fade"
               style={{ height: '10vh', minHeight: '60px' }}

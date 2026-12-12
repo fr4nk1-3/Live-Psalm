@@ -11,10 +11,22 @@ import {
   ItemType,
   QuickPinnedItem,
   ChurchProfile,
-  ProjectorLayout
+  ProjectorLayout,
+  TickerTarget
 } from './types/presentation';
 import { StorageService } from './services/storage';
 import { BroadcastService } from './services/broadcast';
+import {
+  hasThemeOverrides,
+  resolveThemeForScope,
+  resolveThemeForSlide,
+  scopeForSlide
+} from './services/themeScope';
+import type { ContentScope, ThemeSelection } from './services/themeScope';
+import {
+  normaliseTickerTargets,
+  tickerTargetsFromSettings
+} from './services/tickerTargets';
 import { streamStatus } from './services/streamStatus';
 import { runViewTransition } from './services/transitions';
 import { getElectronIpc } from './services/electronBridge';
@@ -26,6 +38,7 @@ import { FontVaultService, CustomFont } from './services/fontVault';
 import { Header } from './components/Header';
 import { PlaylistPanel } from './components/PlaylistPanel';
 import { LibraryTabs } from './components/LibraryTabs';
+import type { LibraryTab } from './components/LibraryTabs';
 import { CenterWorkspace } from './components/CenterWorkspace';
 import { InspectorPanel } from './components/InspectorPanel';
 import { BottomControlBar } from './components/BottomControlBar';
@@ -43,6 +56,10 @@ import { ProgramFeedPublisher } from './services/programFeed';
 import { StageDisplayWindow } from './components/StageDisplayWindow';
 import { LedWallOutputWindow } from './components/LedWallOutputWindow';
 import { ObsOutputWindow } from './components/ObsOutputWindow';
+import { PresentationEditor } from './presentation/PresentationEditor';
+import { presentationLibrary } from './presentation/store';
+import { presentationToPlaylistItem } from './presentation/bridge';
+import type { PresentationDocument } from './presentation/types';
 
 export const App: React.FC = () => {
   // Check if current URL is Audience, Stage, LED Wall, or OBS window
@@ -94,6 +111,20 @@ export const App: React.FC = () => {
   const [themes, setThemes] = useState<Theme[]>(savedData.themes);
   const [media, setMedia] = useState<MediaAsset[]>(savedData.media);
   const [activeThemeId, setActiveThemeId] = useState<string>(savedData.activeThemeId);
+  // Independent slide settings for Bible and songs: partial overrides on the
+  // applied theme. They are kept out of the theme library and survive theme
+  // changes, so custom settings are never lost.
+  const [bibleOverrides, setBibleOverrides] = useState<Partial<Theme> | null>(
+    savedData.bibleOverrides ?? null
+  );
+  const [songOverrides, setSongOverrides] = useState<Partial<Theme> | null>(
+    savedData.songOverrides ?? null
+  );
+  /** Which section the slide-settings sheet is currently editing (null = follow the selected slide). */
+  const [inspectorScope, setInspectorScope] = useState<ContentScope | null>(null);
+  const [tickerTargets, setTickerTargets] = useState<TickerTarget[]>(() =>
+    tickerTargetsFromSettings(StorageService.getSettings())
+  );
 
   // Active / Selected Items
   const [activeItemId, setActiveItemId] = useState<string | null>(playlist[0]?.id || null);
@@ -224,6 +255,7 @@ export const App: React.FC = () => {
           );
         }
         applyUiTheme(detail.uiTheme || 'system');
+        setTickerTargets(normaliseTickerTargets(detail.tickerTargets));
       }
     };
     const mediaQuery = window.matchMedia?.('(prefers-color-scheme: light)');
@@ -435,7 +467,26 @@ export const App: React.FC = () => {
   const [isStreamingOpen, setIsStreamingOpen] = useState(false);
   const [isBroadcastOpen, setIsBroadcastOpen] = useState(false);
   const [isInspectorOpen, setIsInspectorOpen] = useState(false);
+  // The Presentation Editor is a separate workspace. It stays mounted while the
+  // operator returns to the service so undo history, selection and unsaved
+  // state survive the round trip.
+  const [presentationsMounted, setPresentationsMounted] = useState(false);
+  const [presentationsOpen, setPresentationsOpen] = useState(false);
+  const [presentationEditorId, setPresentationEditorId] = useState<string | null>(null);
+  const [libraryTab, setLibraryTab] = useState<LibraryTab>('songs');
   const streamingModalRef = React.useRef<StreamingModalHandle>(null);
+
+  // The Presentation Editor is a deliberately dark workspace. Forcing the
+  // document theme while it is open also makes its portalled menus and dialogs
+  // dark; the operator's own theme is restored on the way out.
+  useEffect(() => {
+    if (!presentationsMounted) return;
+    if (presentationsOpen) {
+      applyUiTheme('dark');
+    } else {
+      applyUiTheme(StorageService.getSettings().uiTheme || 'system');
+    }
+  }, [presentationsOpen, presentationsMounted]);
 
   // Mirror the stream state into the Electron main process so closing the
   // window while live can prompt before dropping the broadcast.
@@ -451,7 +502,54 @@ export const App: React.FC = () => {
   }, []);
 
   const activeItem = playlist.find(i => i.id === activeItemId) || null;
-  const activeTheme = themes.find(t => t.id === activeThemeId) || themes[0];
+
+  // Removing an item (for example deleting a presentation) must not leave the
+  // workspace pointing at a service row that no longer exists.
+  useEffect(() => {
+    if (activeItemId && !playlist.some(item => item.id === activeItemId)) {
+      const next = playlist[0] || null;
+      setActiveItemId(next?.id || null);
+      setPreviewSlide(next?.slides[0] || null);
+    }
+  }, [activeItemId, playlist]);
+  const liveItem = playlist.find(item => item.id === liveItemId) || null;
+
+  const themeSelection = React.useMemo<ThemeSelection>(
+    () => ({ activeThemeId, bibleOverrides, songOverrides }),
+    [activeThemeId, bibleOverrides, songOverrides]
+  );
+
+  /**
+   * Slide settings are independent per section. The sheet edits this scope,
+   * which follows the selected slide until the operator picks one explicitly.
+   */
+  const editingScope: ContentScope =
+    inspectorScope ?? scopeForSlide(previewSlide, activeItem?.type);
+
+  /** Theme being edited in the slide settings sheet. */
+  const activeTheme = React.useMemo(
+    () => resolveThemeForScope(themes, themeSelection, editingScope),
+    [themes, themeSelection, editingScope]
+  );
+  /** Theme that renders what the monitors show in preview / on air. */
+  const previewTheme = React.useMemo(
+    () => resolveThemeForSlide(themes, themeSelection, previewSlide, activeItem?.type),
+    [themes, themeSelection, previewSlide, activeItem?.type]
+  );
+  const liveTheme = React.useMemo(
+    () =>
+      resolveThemeForSlide(
+        themes,
+        themeSelection,
+        liveSlide,
+        liveItem?.type || activeItem?.type
+      ),
+    [themes, themeSelection, liveSlide, liveItem?.type, activeItem?.type]
+  );
+
+  const sectionOverrides =
+    editingScope === 'bible' ? bibleOverrides : editingScope === 'songs' ? songOverrides : null;
+  const activeThemeIsScoped = editingScope !== 'global' && hasThemeOverrides(sectionOverrides);
 
   /** Operator-uploaded fonts, kept in IndexedDB and registered as @font-face */
   const [customFonts, setCustomFonts] = useState<CustomFont[]>([]);
@@ -469,11 +567,42 @@ export const App: React.FC = () => {
   }, []);
 
   /**
-   * Slide settings are service-wide: every control edits the active theme, so
-   * one change applies to every song and reading in the service.
+   * Edit the slide settings for the active scope. Bible and song edits are
+   * stored as partial overrides on the applied theme, so they stay out of the
+   * theme library, never restyle the other section, and survive theme changes.
    */
   const handleUpdateTheme = (updated: Partial<Theme>) => {
-    setThemes(prev => prev.map(t => (t.id === activeTheme.id ? { ...t, ...updated } : t)));
+    if (editingScope === 'global') {
+      setThemes(prev => prev.map(t => (t.id === activeTheme.id ? { ...t, ...updated } : t)));
+      return;
+    }
+    if (editingScope === 'bible') {
+      setBibleOverrides(prev => ({ ...(prev || {}), ...updated }));
+    } else {
+      setSongOverrides(prev => ({ ...(prev || {}), ...updated }));
+    }
+  };
+
+  /** Drop a section's custom settings and follow the applied theme again. */
+  const handleResetSectionTheme = () => {
+    if (editingScope === 'bible') setBibleOverrides(null);
+    else if (editingScope === 'songs') setSongOverrides(null);
+  };
+
+  /**
+   * Themes are global presets. Applying one changes the base look for the
+   * whole service while each section's custom slide settings are retained.
+   */
+  const handleSelectTheme = (themeId: string) => {
+    setActiveThemeId(themeId);
+  };
+
+  const handleChangeTickerTargets = (targets: TickerTarget[]) => {
+    const next = normaliseTickerTargets(targets);
+    setTickerTargets(next);
+    const settings = { ...StorageService.getSettings(), tickerTargets: next };
+    StorageService.saveSettings(settings);
+    BroadcastService.postMessage({ type: 'APP_SETTINGS_UPDATE', appSettings: settings });
   };
 
   const handleUploadFont = async (file: File) => {
@@ -552,13 +681,15 @@ export const App: React.FC = () => {
         songs,
         themes,
         media,
-        activeThemeId
+        activeThemeId,
+        bibleOverrides,
+        songOverrides
       });
       setIsSaved(true);
     }, 500);
 
     return () => clearTimeout(handler);
-  }, [playlist, songs, themes, media, activeThemeId]);
+  }, [playlist, songs, themes, media, activeThemeId, bibleOverrides, songOverrides]);
 
   // Window Status Check Interval & Broadcast Sync
   useEffect(() => {
@@ -737,10 +868,10 @@ export const App: React.FC = () => {
   useEffect(() => {
     BroadcastService.postMessage({
       type: 'THEME_CHANGE',
-      // Slide settings are service-wide, so every output renders the same theme.
-      theme: activeTheme
+      // Outputs render the theme that belongs to what is actually on air.
+      theme: liveTheme
     });
-  }, [activeTheme]);
+  }, [liveTheme]);
 
   useEffect(() => {
     BroadcastService.postMessage({
@@ -802,7 +933,7 @@ export const App: React.FC = () => {
   useEffect(() => {
     const unsub = BroadcastService.subscribe((payload) => {
       if (payload.type === 'REQUEST_INITIAL_STATE') {
-        BroadcastService.postMessage({ type: 'THEME_CHANGE', theme: activeTheme });
+        BroadcastService.postMessage({ type: 'THEME_CHANGE', theme: liveTheme });
         BroadcastService.postMessage({ type: 'TRANSITION_CHANGE', transition });
         BroadcastService.postMessage({ type: 'EMERGENCY_STATE_CHANGE', emergency });
         BroadcastService.postMessage({ type: 'GLOBAL_VIDEO_BG_CHANGE', globalVideoBgUrl });
@@ -847,7 +978,7 @@ export const App: React.FC = () => {
     });
     return () => unsub();
   }, [
-    activeTheme,
+    liveTheme,
     transition,
     emergency,
     globalVideoBgUrl,
@@ -1760,6 +1891,99 @@ export const App: React.FC = () => {
     setPreviewSlide(slides[0]);
   };
 
+  /* ───────────────────────── Presentations tab ───────────────────────── */
+
+  const openPresentationEditor = (presentationId: string | null) => {
+    if (presentationId) presentationLibrary.setActive(presentationId);
+    setPresentationEditorId(presentationId);
+    setPresentationsMounted(true);
+    setPresentationsOpen(true);
+  };
+
+  const handleNewPresentation = () => {
+    const document = presentationLibrary.create();
+    openPresentationEditor(document.id);
+  };
+
+  /**
+   * Selecting a deck in the Presentations tab adds (or refreshes) a normal
+   * service item. From there the existing slide grid handles preview, live and
+   * keyboard navigation without a special code path.
+   */
+  const handleAddPresentationToService = (presentationId: string) => {
+    const document = presentationLibrary
+      .get()
+      .presentations.find(item => item.id === presentationId);
+    if (!document) return;
+    const existing = playlist.find(
+      item =>
+        item.type === 'presentation' &&
+        (item.presentationId === presentationId || item.metadata?.presentationId === presentationId)
+    );
+    const nextItem = presentationToPlaylistItem(document, existing?.id);
+    setPlaylist(prev => {
+      const index = prev.findIndex(
+        item =>
+          item.id === nextItem.id ||
+          (item.type === 'presentation' && item.presentationId === presentationId)
+      );
+      if (index < 0) return [...prev, nextItem];
+      return prev.map((item, itemIndex) =>
+        itemIndex === index
+          ? { ...nextItem, id: item.id, isCollapsed: item.isCollapsed }
+          : item
+      );
+    });
+    setActiveItemId(existing?.id || nextItem.id);
+    setPreviewMediaAsset(null);
+    setPreviewSlide(nextItem.slides[0] || null);
+    setSpeakerNotes(nextItem.speakerNotes || '');
+  };
+
+  /** Editor autosave keeps an already-added service item current. */
+  const handlePresentationSaved = React.useCallback((document: PresentationDocument) => {
+    setPlaylist(prev => {
+      let changed = false;
+      const next = prev.map(item => {
+        if (
+          item.type !== 'presentation' ||
+          (item.presentationId !== document.id && item.metadata?.presentationId !== document.id)
+        ) {
+          return item;
+        }
+        changed = true;
+        return {
+          ...presentationToPlaylistItem(document, item.id),
+          isCollapsed: item.isCollapsed
+        };
+      });
+      return changed ? next : prev;
+    });
+  }, []);
+
+  const handlePresentationDeleted = React.useCallback((presentationId: string) => {
+    setPlaylist(prev =>
+      prev.filter(
+        item =>
+          !(
+            item.type === 'presentation' &&
+            (item.presentationId === presentationId || item.metadata?.presentationId === presentationId)
+          )
+      )
+    );
+    setPreviewSlide(prev =>
+      prev?.presentation?.presentationId === presentationId ? null : prev
+    );
+  }, []);
+
+  const handleDeletePresentation = React.useCallback(
+    (presentationId: string) => {
+      presentationLibrary.delete(presentationId);
+      handlePresentationDeleted(presentationId);
+    },
+    [handlePresentationDeleted]
+  );
+
   const handleAddBibleToPlaylist = (
     passageRef: string,
     slides: Slide[],
@@ -2357,9 +2581,9 @@ export const App: React.FC = () => {
     } else {
       setGlobalVideoBgUrl(null);
       setItemVideoBgUrl(null);
-      setThemes(prev =>
-        prev.map(t => (t.id === activeTheme.id ? { ...t, backgroundUrl: mediaAsset.url } : t))
-      );
+      // "Every slide" spans every theme now that Bible and songs can be
+      // styled independently.
+      setThemes(prev => prev.map(t => ({ ...t, backgroundUrl: mediaAsset.url })));
       // "Every slide" must beat per-slide and per-item overrides.
       setPlaylist(prev =>
         prev.map(item => ({
@@ -2504,7 +2728,15 @@ export const App: React.FC = () => {
   }, [activeItemId, activeItem?.title, activeItem?.bibleMeta?.book, activeItem?.bibleMeta?.chapter]);
 
   return (
-    <div className="flex h-screen w-screen flex-col overflow-hidden bg-background font-sans text-foreground">
+    <>
+      <div
+        className={
+          presentationsOpen
+            ? 'hidden'
+            : 'flex h-screen w-screen flex-col overflow-hidden bg-background font-sans text-foreground'
+        }
+        aria-hidden={presentationsOpen}
+      >
       {/* Top Header */}
       <Header
         serviceTitle={serviceTitle}
@@ -2568,7 +2800,9 @@ export const App: React.FC = () => {
           onSetGlobalVideoBackground={handleSetGlobalVideoBackground}
           activeBackgroundUrl={globalVideoBgUrl || itemVideoBgUrl || previewSlide?.backgroundUrl || null}
           onClearBackground={handleClearAllBackgrounds}
-          onSelectTheme={(tId) => setActiveThemeId(tId)}
+          onSelectTheme={handleSelectTheme}
+          tickerTargets={tickerTargets}
+          onChangeTickerTargets={handleChangeTickerTargets}
           onGoLiveWithSlide={(slide) => {
             const processed = slide?.sectionLabel === 'Scripture' ? applyBibleBgToSlides([slide])[0] : slide;
             setPreviewSlide(processed);
@@ -2586,6 +2820,15 @@ export const App: React.FC = () => {
           onAddNewSong={(s) => setSongs(prev => [s, ...prev])}
           onUpdateSong={handleUpdateSong}
           onDeleteSong={handleDeleteSong}
+          activeTab={libraryTab}
+          onActiveTabChange={setLibraryTab}
+          presentationIdsInService={playlist
+            .filter(item => item.type === 'presentation' && item.presentationId)
+            .map(item => item.presentationId as string)}
+          onAddPresentationToService={handleAddPresentationToService}
+          onEditPresentation={openPresentationEditor}
+          onNewPresentation={handleNewPresentation}
+          onDeletePresentation={handleDeletePresentation}
         />
 
         {/* Center Workspace (Preview/Live Dual Cards & Slide Grid) */}
@@ -2593,7 +2836,8 @@ export const App: React.FC = () => {
           activeItem={activeItem}
           previewSlide={previewSlide}
           liveSlide={liveSlide}
-          activeTheme={activeTheme}
+          previewTheme={previewTheme}
+          liveTheme={liveTheme}
           previewMedia={previewMediaAsset}
           onPresentPreviewMedia={asset => handlePlayVideoNow(asset)}
           onClearPreviewMedia={() => setPreviewMediaAsset(null)}
@@ -2607,6 +2851,7 @@ export const App: React.FC = () => {
           onSwitchBibleTranslation={handleSwitchActiveBibleTranslation}
           mediaList={media}
           globalVideoBgUrl={globalVideoBgUrl}
+          onEditActivePresentation={openPresentationEditor}
           onSelectSlidePreview={(slide) => {
             setPreviewSlide(slide);
             recordLastViewedSlide(activeItemId, slide, activeItem?.title);
@@ -2617,15 +2862,20 @@ export const App: React.FC = () => {
               setLiveSlide(slide);
               setLiveItemId(activeItemId);
               recordLastViewedSlide(activeItemId, slide, activeItem?.title);
-              if (activeTheme.audienceCameraEnabled && activeTheme.audienceCameraMode === 'camera_only') {
+              // Camera-only mode hides text, so sending a text slide live must
+              // release it on the theme that will render the new slide.
+              const targetTheme = resolveThemeForSlide(themes, themeSelection, slide, activeItem?.type);
+              if (targetTheme.audienceCameraEnabled && targetTheme.audienceCameraMode === 'camera_only') {
                 setThemes(prev =>
-                  prev.map(t => (t.id === activeThemeId ? { ...t, audienceCameraEnabled: false } : t))
+                  prev.map(t => (t.id === targetTheme.id ? { ...t, audienceCameraEnabled: false } : t))
                 );
               }
             }, transition, 'program');
           }}
           onJumpSection={handleJumpSection}
           activeLowerThirdText={activeLowerThirdText}
+          showProgramTicker={tickerTargets.includes('audience')}
+          showBroadcastTicker={tickerTargets.includes('stream')}
           onClearLowerThirdAnnouncement={handleClearLowerThirdAnnouncement}
           onTriggerLowerThirdAnnouncement={handleTriggerLowerThirdAnnouncement}
           onUnpinFromQuickSection={handleUnpinFromQuickSection}
@@ -2647,7 +2897,7 @@ export const App: React.FC = () => {
           onOpenInspector={() => setIsInspectorOpen(true)}
           onOpenStreamSettings={() => setIsStreamingOpen(true)}
           onUpdateTheme={(updated) => {
-            setThemes(prev => prev.map(t => t.id === activeTheme.id ? { ...t, ...updated } : t));
+            handleUpdateTheme(updated);
             if (updated.projectorLayout) {
               const currentSettings = StorageService.getSettings();
               if (currentSettings.defaultProjectorLayout !== updated.projectorLayout) {
@@ -2680,8 +2930,15 @@ export const App: React.FC = () => {
 
         <InspectorPanel
           open={isInspectorOpen}
-          onClose={() => setIsInspectorOpen(false)}
+          onClose={() => {
+            setIsInspectorOpen(false);
+            setInspectorScope(null);
+          }}
           theme={activeTheme}
+          themeContext={editingScope}
+          onChangeThemeContext={setInspectorScope}
+          scopedThemeActive={activeThemeIsScoped}
+          onResetTheme={handleResetSectionTheme}
           onUpdateTheme={(updated) => {
             handleUpdateTheme(updated);
             if (updated.projectorLayout) {
@@ -2811,7 +3068,7 @@ export const App: React.FC = () => {
         isOpen={isStreamingOpen}
         onClose={() => setIsStreamingOpen(false)}
         liveSlide={liveSlide}
-        theme={activeTheme}
+        theme={liveTheme}
         countdownSeconds={countdownSeconds}
       />
       <GlobalSearchModal
@@ -2852,6 +3109,62 @@ export const App: React.FC = () => {
         }}
       />
 
-    </div>
+      </div>
+
+      {presentationsMounted && (
+        <div className={presentationsOpen ? 'fixed inset-0 z-30' : 'hidden'}>
+          <PresentationEditor
+            open={presentationsOpen}
+            mediaList={media}
+            customFonts={customFonts}
+            initialPresentationId={presentationEditorId}
+            onClose={() => {
+              setPresentationsOpen(false);
+              setPresentationEditorId(null);
+            }}
+            onAddMedia={asset => {
+              setMedia(prev =>
+                prev.some(item => item.id === asset.id)
+                  ? prev.map(item => (item.id === asset.id ? asset : item))
+                  : [asset, ...prev]
+              );
+            }}
+            onDocumentSaved={handlePresentationSaved}
+            onDocumentDeleted={handlePresentationDeleted}
+            onSendToPreview={slide => {
+              setPreviewMediaAsset(null);
+              setPreviewSlide(slide);
+              const presentationId = slide.presentation?.presentationId;
+              const item = playlist.find(
+                entry => entry.type === 'presentation' && entry.presentationId === presentationId
+              );
+              if (item) {
+                setActiveItemId(item.id);
+                setSpeakerNotes(slide.speakerNotes || '');
+              }
+              setPresentationsOpen(false);
+            }}
+            onTakeLive={slide => {
+              setPreviewMediaAsset(null);
+              const presentationId = slide.presentation?.presentationId;
+              const item = playlist.find(
+                entry => entry.type === 'presentation' && entry.presentationId === presentationId
+              );
+              void runViewTransition(
+                () => {
+                  setPreviewSlide(slide);
+                  setLiveSlide(slide);
+                  setLiveItemId(item?.id || null);
+                  if (item) setSpeakerNotes(slide.speakerNotes || '');
+                },
+                transition,
+                'program'
+              );
+              setPresentationsOpen(false);
+            }}
+          />
+        </div>
+      )}
+    </>
   );
 };

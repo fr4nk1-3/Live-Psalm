@@ -1,0 +1,146 @@
+import type { ItemType, SectionTag, Slide, Theme } from '../types/presentation';
+
+/**
+ * Slide settings are independent per content kind.
+ *
+ * `global` is the theme every slide falls back to. `bible` and `songs` may each
+ * carry a partial override on top of it, so customising scripture never
+ * restyles the songs (and the other way round). Overrides live outside the
+ * theme library: editing a section never creates a new theme preset, and the
+ * custom settings survive a later theme change while unedited properties
+ * follow the newly applied theme.
+ */
+export type ContentScope = 'global' | 'bible' | 'songs';
+
+/** Main-band size used until the section's own size is edited. */
+export const SECTION_DEFAULT_MAIN_SIZE: Record<'bible' | 'songs', number> = {
+  bible: 120,
+  songs: 100
+};
+
+export interface ThemeSelection {
+  activeThemeId: string;
+  /** Partial slide-setting overrides for Bible slides (not a theme preset). */
+  bibleOverrides?: Partial<Theme> | null;
+  /** Partial slide-setting overrides for song slides (not a theme preset). */
+  songOverrides?: Partial<Theme> | null;
+}
+
+export const CONTENT_SCOPE_OPTIONS: {
+  id: ContentScope;
+  label: string;
+  shortLabel: string;
+}[] = [
+  { id: 'global', label: 'All content', shortLabel: 'All' },
+  { id: 'bible', label: 'Bible slides', shortLabel: 'Bible' },
+  { id: 'songs', label: 'Song slides', shortLabel: 'Songs' }
+];
+
+/** Section tags produced by the song importer — used when no item type is known. */
+const SONG_SECTION_TAGS = new Set<SectionTag>([
+  'Verse 1',
+  'Verse 2',
+  'Verse 3',
+  'Verse 4',
+  'Pre-Chorus',
+  'Chorus',
+  'Chorus 2',
+  'Bridge',
+  'Intro',
+  'Outro',
+  'Tag',
+  'Ending'
+]);
+
+/** Used only if a caller somehow hands us an empty theme list. */
+export const FALLBACK_THEME: Theme = {
+  id: 'theme-fallback',
+  name: 'Default',
+  fontFamily: 'Inter',
+  fontSize: 120,
+  fontWeight: '700',
+  textColor: '#ffffff',
+  align: 'center',
+  scrimOpacity: 0.45,
+  blurAmount: 0,
+  shadowColor: 'rgba(0,0,0,0.8)',
+  lowerThirdStyle: false,
+  accentColor: '#6366f1',
+  mainVerticalAlign: 'middle'
+};
+
+/**
+ * Which settings a slide belongs to.
+ *
+ * Scripture is recognised from the slide itself (the slide survives a move
+ * between service items), songs from the item type or their section tag.
+ * Announcements, countdowns, media and designed presentation slides keep using
+ * the global theme.
+ */
+export function scopeForSlide(
+  slide?: Slide | null,
+  itemType?: ItemType | null
+): ContentScope {
+  // The slide's own metadata wins: a pinned or previewed slide can belong to an
+  // item other than the selected one.
+  if (slide?.bibleMeta || slide?.sectionLabel === 'Scripture') return 'bible';
+  if (itemType === 'song' || (slide?.sectionLabel && SONG_SECTION_TAGS.has(slide.sectionLabel))) {
+    return 'songs';
+  }
+  if (itemType === 'bible') return 'bible';
+  return 'global';
+}
+
+export function getThemeById(themes: Theme[], id?: string | null): Theme | null {
+  if (!id) return null;
+  return themes.find(theme => theme.id === id) || null;
+}
+
+/**
+ * The theme that drives a scope: the applied theme, with the section's custom
+ * settings layered on top. The main-band size belongs to the section, so its
+ * default (Bible 120 / songs 100) applies unless it has been edited.
+ */
+export function resolveThemeForScope(
+  themes: Theme[],
+  selection: ThemeSelection,
+  scope: ContentScope
+): Theme {
+  const base = getThemeById(themes, selection.activeThemeId) || themes[0] || FALLBACK_THEME;
+  if (scope === 'global') return base;
+  const overrides = scope === 'bible' ? selection.bibleOverrides : selection.songOverrides;
+  return {
+    ...base,
+    ...overrides,
+    id: base.id,
+    name: base.name,
+    fontSize: overrides?.fontSize ?? SECTION_DEFAULT_MAIN_SIZE[scope]
+  };
+}
+
+/** The theme that should render one slide. */
+export function resolveThemeForSlide(
+  themes: Theme[],
+  selection: ThemeSelection,
+  slide?: Slide | null,
+  itemType?: ItemType | null
+): Theme {
+  return resolveThemeForScope(themes, selection, scopeForSlide(slide, itemType));
+}
+
+export function hasThemeOverrides(overrides?: Partial<Theme> | null): boolean {
+  return Boolean(overrides && Object.keys(overrides).length > 0);
+}
+
+/**
+ * Extract the differences that make up a section override. Used to migrate
+ * earlier full theme copies into the current partial-override format.
+ */
+export function themeOverrides(copy: Theme, base: Theme): Partial<Theme> {
+  const overrides: Record<string, unknown> = {};
+  (Object.keys(copy) as (keyof Theme)[]).forEach(key => {
+    if (key === 'id' || key === 'name') return;
+    if (copy[key] !== base[key]) overrides[key] = copy[key];
+  });
+  return overrides as Partial<Theme>;
+}

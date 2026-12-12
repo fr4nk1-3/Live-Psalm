@@ -1,4 +1,6 @@
-export type ItemType = 'song' | 'bible' | 'media' | 'announcement' | 'countdown' | 'sermon' | 'header' | 'pdf';
+import type { PresentationSlidePayload } from '../presentation/types';
+
+export type ItemType = 'song' | 'bible' | 'media' | 'announcement' | 'countdown' | 'sermon' | 'header' | 'pdf' | 'presentation';
 
 export type SectionTag = 
   | 'Verse 1' 
@@ -42,6 +44,13 @@ export interface Slide {
   themeId?: string;
   speakerNotes?: string;
   customElements?: SlideElement[];
+  /**
+   * A self-contained snapshot of a Presentation Editor slide. When present,
+   * every slide surface renders the designed slide (objects, background and
+   * all) instead of the banded lyric renderer. The snapshot is immutable on
+   * purpose: editing the presentation never changes what is already live.
+   */
+  presentation?: PresentationSlidePayload;
   /** Metadata for Scripture slides to support instant translation switching, parallel translations, and verse stepping */
   bibleMeta?: {
     book: string;
@@ -62,6 +71,8 @@ export interface PlaylistItem {
   slides: Slide[];
   songId?: string;
   passageRef?: string;
+  /** Presentation Editor document backing this service item (type === 'presentation'). */
+  presentationId?: string;
   mediaUrl?: string;
   mediaType?: 'video' | 'image' | 'audio' | 'pdf';
   speakerNotes?: string;
@@ -147,6 +158,12 @@ export interface BiblePassage {
   displayRef?: string;
 }
 
+/** Vertical anchor for the main lyric/verse band. */
+export type MainVerticalAlign = 'top' | 'middle' | 'bottom';
+
+/** Screens that may show the live ticker crawl. */
+export type TickerTarget = 'audience' | 'stage' | 'led' | 'stream';
+
 export type ProjectorLayout =
   | 'centered'
   | 'lower_third'
@@ -198,6 +215,11 @@ export interface Theme {
   bottomFontSize?: number; // max 70
   showTopZone?: boolean;
   showBottomZone?: boolean;
+  /**
+   * Where the main band text sits inside the band it is given.
+   * `middle` is the historical behaviour and the default.
+   */
+  mainVerticalAlign?: MainVerticalAlign;
 }
 
 export interface MediaAsset {
@@ -264,6 +286,22 @@ export interface ServicePackage {
   media: MediaAsset[];
 }
 
+/** Persisted operator library. Per-scope theme overrides are optional. */
+export interface SavedData {
+  playlist: PlaylistItem[];
+  songs: Song[];
+  themes: Theme[];
+  media: MediaAsset[];
+  activeThemeId: string;
+  /**
+   * Partial slide-setting overrides for Bible/song slides. They live outside
+   * the theme library, so editing a section never creates a theme preset, and
+   * they survive applying a different theme.
+   */
+  bibleOverrides?: Partial<Theme> | null;
+  songOverrides?: Partial<Theme> | null;
+}
+
 export interface AnnouncementItem {
   id: string;
   title: string;
@@ -306,6 +344,11 @@ export interface AppSettings {
     stage?: string;
     led?: string;
   };
+  /**
+   * Screens that show the live ticker crawl. Missing means the historical
+   * behaviour (audience + stream overlay); an empty list hides it everywhere.
+   */
+  tickerTargets?: TickerTarget[];
 }
 
 export interface LedWallDisplayState {

@@ -14,10 +14,19 @@ import { Separator } from './ui/separator';
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetDescription } from './ui/sheet';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from './ui/select';
 import { SlideCanvas } from './CenterWorkspace';
+import { CONTENT_SCOPE_OPTIONS, SECTION_DEFAULT_MAIN_SIZE } from '../services/themeScope';
+import type { ContentScope } from '../services/themeScope';
 
 interface InspectorPanelProps {
   theme: Theme;
   onUpdateTheme: (updated: Partial<Theme>) => void;
+  /** Which independent slide-settings section is being edited. */
+  themeContext: ContentScope;
+  onChangeThemeContext: (scope: ContentScope) => void;
+  /** True when Bible or songs already have their own independent settings. */
+  scopedThemeActive: boolean;
+  /** Drop a section's independent settings and follow the applied theme again. */
+  onResetTheme: () => void;
   /** Fonts uploaded by the operator and registered as @font-face */
   customFonts?: CustomFont[];
   onUploadFont?: (file: File) => void;
@@ -42,6 +51,10 @@ const clampInt = (value: number, min: number, max: number) =>
 export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   theme,
   onUpdateTheme,
+  themeContext,
+  onChangeThemeContext,
+  scopedThemeActive,
+  onResetTheme,
   customFonts = [],
   onUploadFont,
   activeSlide,
@@ -60,11 +73,18 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   const videos = mediaList.filter(m => m.type === 'video');
   const isScripture = activeSlide?.sectionLabel === 'Scripture';
   const scopedFonts = customFonts.filter(font => !FONT_STACK.includes(font.family));
-  const mainSize = Math.min(200, Math.max(24, Math.round(theme.fontSize || 140)));
+  const mainSize = Math.min(200, Math.max(24, Math.round(theme.fontSize || 120)));
   const topSize = Math.min(70, Math.max(8, Math.round(theme.topFontSize ?? 50)));
   const bottomSize = Math.min(70, Math.max(8, Math.round(theme.bottomFontSize ?? 35)));
   const showTop = theme.showTopZone !== false;
   const showBottom = theme.showBottomZone !== false;
+  const mainVerticalAlign = theme.mainVerticalAlign || 'middle';
+  const scopeOption =
+    CONTENT_SCOPE_OPTIONS.find(option => option.id === themeContext) || CONTENT_SCOPE_OPTIONS[0];
+  const sectionDefaultSize =
+    themeContext === 'bible' || themeContext === 'songs'
+      ? SECTION_DEFAULT_MAIN_SIZE[themeContext]
+      : null;
 
   const backgroundValue = activeSlide?.backgroundUrl || '__default__';
 
@@ -75,17 +95,60 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
           <SheetTitle>Slide settings</SheetTitle>
           <SheetDescription>
             {activeSlide
-              ? `All slides · ${activeSlide.sectionLabel || activeSlide.title || 'Slide'}`
-              : 'Select a slide to adjust its text, type and background.'}
+              ? `${scopeOption.label} · ${activeSlide.sectionLabel || activeSlide.title || 'Slide'}`
+              : `${scopeOption.label} · select a slide to adjust its text, type and background.`}
           </SheetDescription>
         </SheetHeader>
 
         <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-4 py-4">
           <div className="rounded-md border border-border bg-muted/40 px-2.5 py-2">
-            <p className="text-xs font-medium text-foreground">Service-wide settings</p>
-            <p className="mt-0.5 text-2xs leading-relaxed text-muted-foreground">
-              These apply to every song, reading and slide in the service. Change the theme to give a different
-              service its own look.
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-xs font-medium text-foreground">Settings for</p>
+              {themeContext !== 'global' && (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="xs"
+                  className="h-6 px-2"
+                  onClick={onResetTheme}
+                  disabled={!scopedThemeActive}
+                  title={
+                    scopedThemeActive
+                      ? `Reset ${scopeOption.label.toLowerCase()} to the applied theme`
+                      : `${scopeOption.label} already follow the applied theme`
+                  }
+                  data-testid="slide-settings-reset"
+                >
+                  Reset
+                </Button>
+              )}
+            </div>
+            <div className="mt-1.5 grid grid-cols-3 gap-1 rounded-md border border-border bg-background/60 p-0.5">
+              {CONTENT_SCOPE_OPTIONS.map(option => (
+                <button
+                  key={option.id}
+                  type="button"
+                  onClick={() => onChangeThemeContext(option.id)}
+                  aria-pressed={themeContext === option.id}
+                  title={option.label}
+                  data-testid={`slide-settings-scope-${option.id}`}
+                  className={cn(
+                    'h-6 rounded-sm text-2xs font-medium transition-colors',
+                    themeContext === option.id
+                      ? 'bg-accent text-accent-foreground'
+                      : 'text-muted-foreground hover:text-foreground'
+                  )}
+                >
+                  {option.shortLabel}
+                </button>
+              ))}
+            </div>
+            <p className="mt-1.5 text-2xs leading-relaxed text-muted-foreground">
+              {themeContext === 'global'
+                ? 'Applies to every slide that does not have its own Bible or song settings.'
+                : scopedThemeActive
+                ? `${scopeOption.label} keep custom settings on top of "${theme.name}". Changes here stay off the other sections.`
+                : `${scopeOption.label} follow the applied theme. Main text defaults to ${sectionDefaultSize}px; your first change creates custom settings for them.`}
             </p>
           </div>
 
@@ -181,6 +244,33 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   max={200}
                   onChange={value => onUpdateTheme({ fontSize: value })}
                 />
+
+                <Field
+                  label="Main vertical alignment"
+                  hint="Anchor the main text to the top, middle or bottom of its band."
+                >
+                  <div className="grid grid-cols-3 gap-1 rounded-md border border-border bg-background/60 p-0.5">
+                    {(['top', 'middle', 'bottom'] as const).map(align => (
+                      <button
+                        key={align}
+                        type="button"
+                        onClick={() => onUpdateTheme({ mainVerticalAlign: align })}
+                        aria-pressed={mainVerticalAlign === align}
+                        title={`Anchor the main text to the ${align}`}
+                        data-testid={`main-align-${align}`}
+                        className={cn(
+                          'h-6 rounded-sm text-2xs font-medium capitalize transition-colors',
+                          mainVerticalAlign === align
+                            ? 'bg-accent text-accent-foreground'
+                            : 'text-muted-foreground hover:text-foreground'
+                        )}
+                      >
+                        {align}
+                      </button>
+                    ))}
+                  </div>
+                </Field>
+
                 <ZoneSizeRow
                   label="Bottom"
                   value={bottomSize}

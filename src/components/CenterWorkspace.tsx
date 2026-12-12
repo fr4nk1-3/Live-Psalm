@@ -27,7 +27,8 @@ import {
   Film,
   Layers,
   BookOpen,
-  Globe
+  Globe,
+  Pencil
 } from 'lucide-react';
 import { getFlexibleFontSize } from '../utils/fontSize';
 import { StorageService } from '../services/storage';
@@ -48,6 +49,7 @@ import { ScenePanel } from '../scene/ScenePanel';
 import { SceneMultiview } from '../scene/SceneMultiview';
 import { getActiveScene, getPreviewScene, sceneLibrary, useSceneLibrary } from '../scene/store';
 import { setSceneCanvas } from '../services/sceneCanvas';
+import { PresentationLiveView } from '../presentation/PresentationSlideView';
 
 const WORKSPACE_QUICK_BIBLE_VERSIONS = [
   { id: 'bible-eng-nkjv', abbr: 'NKJV' },
@@ -69,7 +71,10 @@ interface CenterWorkspaceProps {
   activeItem: PlaylistItem | null;
   previewSlide: Slide | null;
   liveSlide: Slide | null;
-  activeTheme: Theme;
+  /** Theme for the selected item’s content kind (Bible or song). */
+  previewTheme: Theme;
+  /** Theme for what is on air right now. */
+  liveTheme: Theme;
   audienceViewMode?: 'near' | 'far';
   quickPinnedItems?: QuickPinnedItem[];
   lastViewedSlideMap?: Record<string, string>;
@@ -91,6 +96,10 @@ interface CenterWorkspaceProps {
   onTriggerLowerThirdAnnouncement: (slide: Slide) => void;
   onClearLowerThirdAnnouncement: () => void;
   activeLowerThirdText: { title?: string; content?: string } | null;
+  /** Show the live ticker on the Preview/Program monitors (audience target). */
+  showProgramTicker?: boolean;
+  /** Show the live ticker on the Broadcast monitor (stream/OBS target). */
+  showBroadcastTicker?: boolean;
   onUnpinFromQuickSection?: (pinIdOrTitle: string) => void;
   onLoadQuickPinnedSlides?: (slides: Slide[], title: string, itemId?: string) => void;
   onUpdateItemSlides?: (itemId: string, updatedSlides: Slide[]) => void;
@@ -105,6 +114,8 @@ interface CenterWorkspaceProps {
   onUpdateTheme?: (updated: Partial<Theme>) => void;
   /** Countdown seconds, mirrored into the broadcast scene. */
   countdownSeconds?: number;
+  /** Opens the editor for the service item's presentation, when it has one. */
+  onEditActivePresentation?: (presentationId: string) => void;
 }
 
 function LayerChip({ label, onClick }: { label: string; onClick: () => void }) {
@@ -259,6 +270,17 @@ export const SlideCanvas: React.FC<{
     const sec = Math.floor(s % 60);
     return `${m}:${sec.toString().padStart(2, '0')}`;
   };
+
+  // Presentation Editor slides are self-contained documents. They render with
+  // the same shared component used by the editor and the audience screen, so
+  // the monitor is a true representation of the designed slide.
+  if (slide?.presentation) {
+    return (
+      <div className="absolute inset-0 flex items-center justify-center overflow-hidden bg-black">
+        <PresentationLiveView payload={slide.presentation} className="absolute inset-0" />
+      </div>
+    );
+  }
 
   return (
     <div className="absolute inset-0 flex items-center justify-center overflow-hidden bg-black">
@@ -504,7 +526,8 @@ export const CenterWorkspace: React.FC<CenterWorkspaceProps> = ({
   activeItem,
   previewSlide,
   liveSlide,
-  activeTheme,
+  previewTheme,
+  liveTheme,
   audienceViewMode = 'near',
   quickPinnedItems = [],
   lastViewedSlideMap = {},
@@ -524,6 +547,8 @@ export const CenterWorkspace: React.FC<CenterWorkspaceProps> = ({
   onTriggerLowerThirdAnnouncement,
   onClearLowerThirdAnnouncement,
   activeLowerThirdText,
+  showProgramTicker = true,
+  showBroadcastTicker = true,
   onUnpinFromQuickSection,
   onLoadQuickPinnedSlides,
   onUpdateItemSlides,
@@ -533,7 +558,8 @@ export const CenterWorkspace: React.FC<CenterWorkspaceProps> = ({
   onOpenInspector,
   onOpenStreamSettings,
   onUpdateTheme,
-  countdownSeconds = 0
+  countdownSeconds = 0,
+  onEditActivePresentation
 }) => {
   const slideGridContainerRef = useRef<HTMLDivElement | null>(null);
 
@@ -928,7 +954,7 @@ export const CenterWorkspace: React.FC<CenterWorkspaceProps> = ({
                 <SceneCanvas
                   scene={previewScene}
                   slide={previewSlide}
-                  theme={activeTheme}
+                  theme={previewTheme}
                   sceneRole="preview-scene"
                   mediaList={mediaList}
                   className="absolute inset-0"
@@ -968,7 +994,7 @@ export const CenterWorkspace: React.FC<CenterWorkspaceProps> = ({
             ) : previewSlide ? (
               <SlideCanvas
                 slide={previewSlide}
-                theme={activeTheme}
+                theme={previewTheme}
                 label="Preview"
                 isLive={false}
                 dimmed={true}
@@ -1085,14 +1111,14 @@ export const CenterWorkspace: React.FC<CenterWorkspaceProps> = ({
               <SceneCanvas
                 scene={liveScene}
                 slide={liveSlide}
-                theme={activeTheme}
+                theme={liveTheme}
                 mediaList={mediaList}
                 className="absolute inset-0"
               />
             ) : liveSlide ? (
               <SlideCanvas
                 slide={liveSlide}
-                theme={activeTheme}
+                theme={liveTheme}
                 label="Program"
                 isLive={true}
                 audienceViewMode={audienceViewMode}
@@ -1135,7 +1161,7 @@ export const CenterWorkspace: React.FC<CenterWorkspaceProps> = ({
               </div>
             )}
 
-            {activeLowerThirdText && (
+            {showProgramTicker && activeLowerThirdText && (
               <div className="absolute inset-x-0 bottom-0 z-30 flex items-center gap-2 border-t border-white/10 bg-black/85 px-2 py-1">
                 <div
                   className="animate-crawl-line whitespace-nowrap text-2xs font-medium text-white"
@@ -1195,18 +1221,18 @@ export const CenterWorkspace: React.FC<CenterWorkspaceProps> = ({
               {activeAlert && <LayerChip onClick={handleClearAudienceAlert} label={`Dismiss ${activeAlert.code}`} />}
               {activePadKey && <LayerChip onClick={stopWorshipPad} label={`Stop pad ${activePadKey}`} />}
             </div>
-            <span className="shrink-0 truncate text-2xs text-muted-foreground">{activeTheme.name}</span>
+            <span className="shrink-0 truncate text-2xs text-muted-foreground">{liveTheme.name}</span>
           </footer>
         </section>
 
         <BroadcastMonitor
           liveSlide={liveSlide}
-          theme={activeTheme}
+          theme={liveTheme}
           audienceViewMode={audienceViewMode}
           itemVideoBgUrl={activeItem?.videoBackgroundUrl}
           globalVideoBgUrl={globalVideoBgUrl}
           activeAlert={activeAlert}
-          lowerThird={activeLowerThirdText}
+          lowerThird={showBroadcastTicker ? activeLowerThirdText : null}
           countdownSeconds={countdownSeconds}
           mediaList={mediaList}
           onOpenStreamSettings={onOpenStreamSettings}
@@ -1294,7 +1320,7 @@ export const CenterWorkspace: React.FC<CenterWorkspaceProps> = ({
           <ScenePanel
             className="h-[268px]"
             slide={liveSlide}
-            theme={activeTheme}
+            theme={liveTheme}
             mediaList={mediaList}
             onPreviewScene={() => setPreviewKind('scene')}
           />
@@ -1608,8 +1634,20 @@ export const CenterWorkspace: React.FC<CenterWorkspaceProps> = ({
               <div className="flex min-w-0 items-baseline gap-2">
                 <h2 className="truncate text-xs font-medium text-foreground">{activeItem.title}</h2>
                 <span className="text-2xs text-muted-foreground">
-                  {activeItem.slides.length} {activeItem.slides.length === 1 ? 'slide' : 'slides'} · {activeItem.type}
+                  {activeItem.slides.length} {activeItem.slides.length === 1 ? 'slide' : 'slides'} ·{' '}
+                  {activeItem.type === 'presentation' ? 'Presentation' : activeItem.type}
                 </span>
+                {activeItem.type === 'presentation' && activeItem.presentationId && onEditActivePresentation && (
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    className="h-6 gap-1 px-1.5 text-2xs"
+                    title="Edit this presentation in the Presentation Editor"
+                    onClick={() => onEditActivePresentation(activeItem.presentationId!)}
+                  >
+                    <Pencil className="h-3 w-3" /> Edit
+                  </Button>
+                )}
               </div>
               <span className="hidden shrink-0 text-2xs text-muted-foreground sm:inline">
                 {viewMode === 'reflow' ? 'Edit text inline, split or merge slides' : 'Click to preview, double-click to take live'}
@@ -1643,41 +1681,57 @@ export const CenterWorkspace: React.FC<CenterWorkspaceProps> = ({
                           ? 'border-preview ring-1 ring-preview/30'
                           : 'border-border hover:border-ring/60'
                       )}
-                      style={{ aspectRatio: '16/9', containerType: 'size' }}
+                      style={{
+                        aspectRatio: slide.presentation
+                          ? `${slide.presentation.width} / ${slide.presentation.height}`
+                          : '16/9',
+                        containerType: 'size'
+                      }}
                     >
                       <div className="absolute inset-0 bg-[#0b0b0c]" />
 
-                      {(slide.backgroundUrl || activeItem.videoBackgroundUrl || globalVideoBgUrl) &&
-                        (slide.backgroundType === 'video' ||
-                        (!slide.backgroundUrl && (activeItem.videoBackgroundUrl || globalVideoBgUrl)) ? (
-                          <video
-                            src={slide.backgroundUrl || activeItem.videoBackgroundUrl || globalVideoBgUrl || ''}
-                            muted
-                            playsInline
-                            className={cn(
-                              'pointer-events-none absolute inset-0 h-full w-full',
-                              !slide.content?.trim() && slide.backgroundUrl ? 'object-contain opacity-95' : 'object-cover opacity-30'
-                            )}
-                          />
-                        ) : (
-                          <img
-                            src={slide.backgroundUrl}
-                            alt=""
-                            className={cn(
-                              'pointer-events-none absolute inset-0 h-full w-full',
-                              !slide.content?.trim() && slide.backgroundUrl ? 'object-contain opacity-95' : 'object-cover opacity-30'
-                            )}
-                          />
-                        ))}
+                      {slide.presentation ? (
+                        <PresentationLiveView
+                          payload={slide.presentation}
+                          mediaList={mediaList}
+                          videoMode="poster"
+                          className="absolute inset-0"
+                        />
+                      ) : (
+                        <>
+                          {(slide.backgroundUrl || activeItem.videoBackgroundUrl || globalVideoBgUrl) &&
+                            (slide.backgroundType === 'video' ||
+                            (!slide.backgroundUrl && (activeItem.videoBackgroundUrl || globalVideoBgUrl)) ? (
+                              <video
+                                src={slide.backgroundUrl || activeItem.videoBackgroundUrl || globalVideoBgUrl || ''}
+                                muted
+                                playsInline
+                                className={cn(
+                                  'pointer-events-none absolute inset-0 h-full w-full',
+                                  !slide.content?.trim() && slide.backgroundUrl ? 'object-contain opacity-95' : 'object-cover opacity-30'
+                                )}
+                              />
+                            ) : (
+                              <img
+                                src={slide.backgroundUrl}
+                                alt=""
+                                className={cn(
+                                  'pointer-events-none absolute inset-0 h-full w-full',
+                                  !slide.content?.trim() && slide.backgroundUrl ? 'object-contain opacity-95' : 'object-cover opacity-30'
+                                )}
+                              />
+                            ))}
 
-                      <div className="absolute inset-0 z-10 flex items-center justify-center p-3 text-center">
-                        <div
-                          className="whitespace-pre-line font-semibold leading-tight text-white drop-shadow"
-                          style={getFlexibleFontSize(slide.content, 11)}
-                        >
-                          {slide.content}
-                        </div>
-                      </div>
+                          <div className="absolute inset-0 z-10 flex items-center justify-center p-3 text-center">
+                            <div
+                              className="whitespace-pre-line font-semibold leading-tight text-white drop-shadow"
+                              style={getFlexibleFontSize(slide.content, 11)}
+                            >
+                              {slide.content}
+                            </div>
+                          </div>
+                        </>
+                      )}
 
                       <div className="absolute inset-x-0 top-0 z-20 flex items-start justify-between gap-1 p-1.5">
                         <span className="tabular text-2xs text-white/60">{sIdx + 1}</span>
@@ -1766,7 +1820,9 @@ export const CenterWorkspace: React.FC<CenterWorkspaceProps> = ({
                         <span className="w-20 shrink-0 truncate text-2xs text-muted-foreground">{slide.sectionLabel}</span>
                       )}
                       <span className="min-w-0 flex-1 truncate text-xs text-foreground">
-                        {(slide.content || '').replace(/\r?\n/g, ' / ')}
+                        {slide.presentation
+                          ? slide.title || `Slide ${sIdx + 1}`
+                          : (slide.content || '').replace(/\r?\n/g, ' / ')}
                       </span>
                       {isLive && <span className="state-label shrink-0 text-live">Live</span>}
                       <div className="flex shrink-0 items-center gap-1">
@@ -1843,29 +1899,33 @@ export const CenterWorkspace: React.FC<CenterWorkspaceProps> = ({
                         </div>
 
                         <div className="flex items-center gap-1">
-                          <Button size="xs" variant="ghost" onClick={() => handleSplitSlide(sIdx)}>
-                            Split
-                          </Button>
-                          {sIdx < activeItem.slides.length - 1 && (
-                            <Button size="xs" variant="ghost" onClick={() => handleMergeWithNext(sIdx)}>
-                              Merge
-                            </Button>
-                          )}
-                          <Button size="xs" variant="ghost" onClick={() => handleDuplicateSlide(sIdx)}>
-                            Duplicate
-                          </Button>
-                          <Button size="xs" variant="ghost" onClick={() => handleAddSlideAfter(sIdx)}>
-                            Add
-                          </Button>
-                          {activeItem.slides.length > 1 && (
-                            <Button
-                              size="xs"
-                              variant="ghost"
-                              className="text-muted-foreground hover:text-destructive"
-                              onClick={() => handleDeleteSlide(sIdx)}
-                            >
-                              Delete
-                            </Button>
+                          {!slide.presentation && (
+                            <>
+                              <Button size="xs" variant="ghost" onClick={() => handleSplitSlide(sIdx)}>
+                                Split
+                              </Button>
+                              {sIdx < activeItem.slides.length - 1 && (
+                                <Button size="xs" variant="ghost" onClick={() => handleMergeWithNext(sIdx)}>
+                                  Merge
+                                </Button>
+                              )}
+                              <Button size="xs" variant="ghost" onClick={() => handleDuplicateSlide(sIdx)}>
+                                Duplicate
+                              </Button>
+                              <Button size="xs" variant="ghost" onClick={() => handleAddSlideAfter(sIdx)}>
+                                Add
+                              </Button>
+                              {activeItem.slides.length > 1 && (
+                                <Button
+                                  size="xs"
+                                  variant="ghost"
+                                  className="text-muted-foreground hover:text-destructive"
+                                  onClick={() => handleDeleteSlide(sIdx)}
+                                >
+                                  Delete
+                                </Button>
+                              )}
+                            </>
                           )}
                           <Button size="xs" variant={isLive ? 'secondary' : 'default'} onClick={() => onSendSlideLive(slide)}>
                             {isLive ? 'On air' : 'Take live'}
@@ -1873,12 +1933,33 @@ export const CenterWorkspace: React.FC<CenterWorkspaceProps> = ({
                         </div>
                       </div>
 
-                      <textarea
-                        rows={3}
-                        value={slide.content}
-                        onChange={e => handleReflowTextChange(slide.id, e.target.value)}
-                        className="w-full resize-y rounded-md border border-input bg-background/60 p-2.5 text-xs leading-relaxed text-foreground outline-none focus:border-ring"
-                      />
+                      {slide.presentation ? (
+                        <div className="space-y-1.5">
+                          <div
+                            className="relative w-full overflow-hidden rounded-md border border-border bg-black"
+                            style={{
+                              aspectRatio: `${slide.presentation.width} / ${slide.presentation.height}`
+                            }}
+                          >
+                            <PresentationLiveView
+                              payload={slide.presentation}
+                              mediaList={mediaList}
+                              videoMode="poster"
+                              className="absolute inset-0"
+                            />
+                          </div>
+                          <p className="text-2xs text-muted-foreground">
+                            Designed slide — open the Presentation Editor to change its content.
+                          </p>
+                        </div>
+                      ) : (
+                        <textarea
+                          rows={3}
+                          value={slide.content}
+                          onChange={e => handleReflowTextChange(slide.id, e.target.value)}
+                          className="w-full resize-y rounded-md border border-input bg-background/60 p-2.5 text-xs leading-relaxed text-foreground outline-none focus:border-ring"
+                        />
+                      )}
                     </div>
                   );
                 })}
@@ -1899,7 +1980,7 @@ export const CenterWorkspace: React.FC<CenterWorkspaceProps> = ({
         onClose={() => setIsMultiviewOpen(false)}
         liveSlide={liveSlide}
         previewSlide={previewSlide}
-        theme={activeTheme}
+        theme={liveTheme}
         mediaList={mediaList}
       />
     </main>

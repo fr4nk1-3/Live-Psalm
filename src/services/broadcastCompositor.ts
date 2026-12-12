@@ -323,7 +323,14 @@ export function renderBroadcastScene(
         const lineH = fontPx * 1.28;
         const totalTextH = lines.length * lineH;
         const textX = alignVal === 'left' ? boxX + padX : alignVal === 'right' ? boxX + boxW - padX : boxX + boxW / 2;
-        let startY = boxY + (boxH - totalTextH) / 2 + lineH / 2;
+        const mainVerticalAlign = theme?.mainVerticalAlign || 'middle';
+        const blockTop =
+          mainVerticalAlign === 'top'
+            ? boxY + boxH * 0.12
+            : mainVerticalAlign === 'bottom'
+            ? boxY + boxH * 0.88 - totalTextH
+            : boxY + (boxH - totalTextH) / 2;
+        let startY = blockTop + lineH / 2;
 
         // Title / Section pill for Audience-style live_slide
         if (src.type === 'live_slide' && !isMinimal && (slide.title || slide.sectionLabel)) {

@@ -50,6 +50,8 @@ export interface TextElement extends BaseElement {
   fontWeight: string;
   color: string;
   align: 'left' | 'center' | 'right';
+  /** Where the text block sits inside its frame; absent means centred. */
+  verticalAlign?: 'top' | 'middle' | 'bottom';
   lineHeight: number;
   letterSpacing: number;
   shadow: boolean;

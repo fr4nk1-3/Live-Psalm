@@ -1,5 +1,6 @@
-import { Song, Theme, MediaAsset, PlaylistItem, Slide, BiblePassage, AnnouncementItem, ChurchProfile, AppSettings } from '../types/presentation';
+import { Song, Theme, MediaAsset, PlaylistItem, Slide, BiblePassage, AnnouncementItem, ChurchProfile, AppSettings, SavedData } from '../types/presentation';
 import { ImporterService } from './importer';
+import { hasThemeOverrides, themeOverrides } from './themeScope';
 import { getCanonicalBookName, getLocalizedBookName } from '../lib/bibleLanguages';
 import BIBLE_MANIFEST from '../data/bibles/manifest.json';
 
@@ -20,7 +21,7 @@ export const DEFAULT_THEMES: Theme[] = [
     id: 'theme-modern-worship',
     name: 'Modern Worship',
     fontFamily: 'Inter',
-    fontSize: 140,
+    fontSize: 120,
     topFontSize: 50,
     bottomFontSize: 35,
     fontWeight: '700',
@@ -39,7 +40,7 @@ export const DEFAULT_THEMES: Theme[] = [
     id: 'theme-classic-church',
     name: 'Classic Church',
     fontFamily: 'Cinzel',
-    fontSize: 140,
+    fontSize: 120,
     topFontSize: 50,
     bottomFontSize: 35,
     fontWeight: '700',
@@ -58,7 +59,7 @@ export const DEFAULT_THEMES: Theme[] = [
     id: 'theme-minimal',
     name: 'Minimal Dark',
     fontFamily: 'Outfit',
-    fontSize: 140,
+    fontSize: 120,
     topFontSize: 50,
     bottomFontSize: 35,
     fontWeight: '600',
@@ -76,7 +77,7 @@ export const DEFAULT_THEMES: Theme[] = [
     id: 'theme-youth',
     name: 'Youth Electric',
     fontFamily: 'Montserrat',
-    fontSize: 140,
+    fontSize: 120,
     topFontSize: 50,
     bottomFontSize: 35,
     fontWeight: '800',
@@ -94,7 +95,7 @@ export const DEFAULT_THEMES: Theme[] = [
     id: 'theme-gold-accent',
     name: 'Gold Royalty',
     fontFamily: 'Playfair Display',
-    fontSize: 140,
+    fontSize: 120,
     topFontSize: 50,
     bottomFontSize: 35,
     fontWeight: '800',
@@ -111,7 +112,7 @@ export const DEFAULT_THEMES: Theme[] = [
     id: 'theme-lower-third',
     name: 'Lower Third Badge',
     fontFamily: 'Inter',
-    fontSize: 140,
+    fontSize: 120,
     topFontSize: 50,
     bottomFontSize: 35,
     fontWeight: '700',
@@ -127,7 +128,7 @@ export const DEFAULT_THEMES: Theme[] = [
     id: 'theme-bold-auditorium',
     name: 'Bold Auditorium',
     fontFamily: 'Montserrat',
-    fontSize: 140,
+    fontSize: 120,
     topFontSize: 50,
     bottomFontSize: 35,
     fontWeight: '800',
@@ -146,7 +147,7 @@ export const DEFAULT_THEMES: Theme[] = [
     id: 'theme-upper-room',
     name: 'Upper Room Warmth',
     fontFamily: 'Playfair Display',
-    fontSize: 140,
+    fontSize: 120,
     topFontSize: 50,
     bottomFontSize: 35,
     fontWeight: '700',
@@ -163,7 +164,7 @@ export const DEFAULT_THEMES: Theme[] = [
     id: 'theme-scripture-editorial',
     name: 'Scripture Editorial',
     fontFamily: 'Playfair Display',
-    fontSize: 140,
+    fontSize: 120,
     topFontSize: 50,
     bottomFontSize: 35,
     fontWeight: '600',
@@ -180,7 +181,7 @@ export const DEFAULT_THEMES: Theme[] = [
     id: 'theme-broadcast-lower-clean',
     name: 'Broadcast Lower 3rd (Sky)',
     fontFamily: 'Inter',
-    fontSize: 140,
+    fontSize: 120,
     topFontSize: 50,
     bottomFontSize: 35,
     fontWeight: '700',
@@ -196,7 +197,7 @@ export const DEFAULT_THEMES: Theme[] = [
     id: 'theme-broadcast-lower-gold',
     name: 'Broadcast Lower 3rd (Gold)',
     fontFamily: 'Outfit',
-    fontSize: 140,
+    fontSize: 120,
     topFontSize: 50,
     bottomFontSize: 35,
     fontWeight: '700',
@@ -212,7 +213,7 @@ export const DEFAULT_THEMES: Theme[] = [
     id: 'theme-led-neon',
     name: 'LED Wall Neon',
     fontFamily: 'Montserrat',
-    fontSize: 140,
+    fontSize: 120,
     topFontSize: 50,
     bottomFontSize: 35,
     fontWeight: '800',
@@ -231,7 +232,7 @@ export const DEFAULT_THEMES: Theme[] = [
     id: 'theme-sermon-slate',
     name: 'Sermon Teaching Slate',
     fontFamily: 'Inter',
-    fontSize: 140,
+    fontSize: 120,
     topFontSize: 50,
     bottomFontSize: 35,
     fontWeight: '700',
@@ -248,7 +249,7 @@ export const DEFAULT_THEMES: Theme[] = [
     id: 'theme-cathedral-glass',
     name: 'Cathedral Hymn',
     fontFamily: 'Cinzel',
-    fontSize: 140,
+    fontSize: 120,
     topFontSize: 50,
     bottomFontSize: 35,
     fontWeight: '700',
@@ -266,7 +267,7 @@ export const DEFAULT_THEMES: Theme[] = [
     id: 'theme-sunrise-grace',
     name: 'Sunrise Grace',
     fontFamily: 'Outfit',
-    fontSize: 140,
+    fontSize: 120,
     topFontSize: 50,
     bottomFontSize: 35,
     fontWeight: '700',
@@ -283,7 +284,7 @@ export const DEFAULT_THEMES: Theme[] = [
     id: 'theme-acoustic-night',
     name: 'Acoustic Night',
     fontFamily: 'Outfit',
-    fontSize: 140,
+    fontSize: 120,
     topFontSize: 50,
     bottomFontSize: 35,
     fontWeight: '600',
@@ -300,7 +301,7 @@ export const DEFAULT_THEMES: Theme[] = [
     id: 'theme-midnight-prayer',
     name: 'Midnight Prayer',
     fontFamily: 'Cinzel',
-    fontSize: 140,
+    fontSize: 120,
     topFontSize: 50,
     bottomFontSize: 35,
     fontWeight: '700',
@@ -317,7 +318,7 @@ export const DEFAULT_THEMES: Theme[] = [
     id: 'theme-pure-black',
     name: 'Pure Black (Clean Key)',
     fontFamily: 'Inter',
-    fontSize: 140,
+    fontSize: 120,
     topFontSize: 50,
     bottomFontSize: 35,
     fontWeight: '800',
@@ -864,13 +865,13 @@ export class StorageService {
     return `${rawName} Logo`;
   }
 
-  public static getSavedData() {
+  public static getSavedData(): SavedData {
     const profile = this.getChurchProfile();
     const logoDisplayName = this.getLogoDisplayName(profile);
     try {
       const raw = localStorage.getItem(this.STORAGE_KEY);
       if (raw) {
-        const parsed = JSON.parse(raw);
+        const parsed = JSON.parse(raw) as SavedData & Record<string, unknown>;
         if (Array.isArray(parsed.media)) {
           DEFAULT_MEDIA.forEach(dm => {
             if (!parsed.media.some((m: MediaAsset) => m.id === dm.id)) {
@@ -898,16 +899,24 @@ export class StorageService {
               parsed.themes.push(dt);
             }
           });
-          // One-time move to the current slide sizes (Top 50 / Main 140 / Bottom 35)
+          // One-time move to the current slide sizes (Top 50 / Main 120 / Bottom 35)
           try {
             if (localStorage.getItem('live_psalms_theme_sizes_v3') !== '1') {
               parsed.themes = parsed.themes.map((theme: Theme) => ({
                 ...theme,
-                fontSize: 140,
+                fontSize: 120,
                 topFontSize: 50,
                 bottomFontSize: 35
               }));
               localStorage.setItem('live_psalms_theme_sizes_v3', '1');
+            }
+          } catch (e) {}
+          // The main-section default is 120px for every theme. Installs that
+          // already ran the v3 size migration are moved here once.
+          try {
+            if (localStorage.getItem('live_psalms_theme_sizes_v4') !== '1') {
+              parsed.themes = parsed.themes.map((theme: Theme) => ({ ...theme, fontSize: 120 }));
+              localStorage.setItem('live_psalms_theme_sizes_v4', '1');
             }
           } catch (e) {}
           // Slide settings are service-wide again; drop per-item overrides saved earlier.
@@ -918,8 +927,54 @@ export class StorageService {
               return rest as PlaylistItem;
             });
           }
+          // A theme removed through an import or an old build must not leave a
+          // dangling selection behind — fall back to the global theme.
+          const themeIds = new Set(parsed.themes.map((theme: Theme) => theme.id));
+          if (!themeIds.has(parsed.activeThemeId)) {
+            parsed.activeThemeId = parsed.themes[0]?.id || DEFAULT_THEMES[0].id;
+          }
+          // Earlier builds forked Bible/song slide settings into real theme
+          // presets (and briefly stored full copies). Convert whichever is
+          // present into partial overrides and drop the generated presets so
+          // the theme library stays clean.
+          const legacy = parsed as SavedData & {
+            activeBibleThemeId?: string | null;
+            activeSongThemeId?: string | null;
+            bibleTheme?: Theme | null;
+            songTheme?: Theme | null;
+          };
+          const legacyTheme = (id?: string | null) =>
+            id ? parsed.themes.find((theme: Theme) => theme.id === id) || null : null;
+          const baseTheme =
+            parsed.themes.find((theme: Theme) => theme.id === parsed.activeThemeId) ||
+            parsed.themes[0] ||
+            DEFAULT_THEMES[0];
+          const captureOverrides = (
+            copy: Theme | null | undefined,
+            scope: 'bible' | 'songs'
+          ) => {
+            if (!copy) return;
+            if (scope === 'bible' ? parsed.bibleOverrides : parsed.songOverrides) return;
+            const overrides = themeOverrides(copy, baseTheme);
+            if (!hasThemeOverrides(overrides)) return;
+            if (scope === 'bible') parsed.bibleOverrides = overrides;
+            else parsed.songOverrides = overrides;
+          };
+          captureOverrides(legacy.bibleTheme || legacyTheme(legacy.activeBibleThemeId), 'bible');
+          captureOverrides(legacy.songTheme || legacyTheme(legacy.activeSongThemeId), 'songs');
+          delete legacy.activeBibleThemeId;
+          delete legacy.activeSongThemeId;
+          delete legacy.bibleTheme;
+          delete legacy.songTheme;
+          parsed.themes = parsed.themes.filter(
+            (theme: Theme) =>
+              !/^theme-(bible|songs)-/.test(theme.id) || theme.id === parsed.activeThemeId
+          );
         } else {
           parsed.themes = DEFAULT_THEMES;
+          parsed.activeThemeId = DEFAULT_THEMES[0].id;
+          parsed.bibleOverrides = null;
+          parsed.songOverrides = null;
         }
         return parsed;
       }
@@ -945,6 +1000,8 @@ export class StorageService {
     themes?: Theme[];
     media?: MediaAsset[];
     activeThemeId?: string;
+    bibleOverrides?: Partial<Theme> | null;
+    songOverrides?: Partial<Theme> | null;
   }) {
     try {
       const existing = this.getSavedData();

@@ -76,13 +76,13 @@ flowchart LR
 - **Operator Console Components (`src/components/`):**
   - `Header.tsx` — Top bar with Quick Mode, Sermon Mode, Slide Canvas, Output toggles (`Audience`, `Stage`, `LED Wall`), Stream modal, Export/Import service package, and Settings.
   - `PlaylistPanel.tsx` — Service order management, drag/reorder, item actions, and quick-pin support.
-  - `LibraryTabs.tsx` — Songs, 45+ Offline Bibles, Media/Backgrounds, and Themes library browser.
+  - `LibraryTabs.tsx` — Songs, 45+ Offline Bibles, Media/Backgrounds, and Themes library browser. Themes apply to the whole service; independent Bible/song tweaks live in slide settings.
   - `CenterWorkspace.tsx` — Dual Preview / Program (`ON AIR`) 16:9 monitors, slide grid, section jump tags, and per-verse live/pin/translation controls.
-  - `InspectorPanel.tsx` — Slide styling, theme overrides, speaker notes, and item properties.
+  - `InspectorPanel.tsx` — Independent per-section slide styling (`All` / `Bible` / `Songs`), main-band vertical alignment, speaker notes, and item properties.
   - `BottomControlBar.tsx` — Emergency overrides (`Black`, `Clear`, `Logo`, `Freeze`, `Stop Media`), duration & system-clock-linked countdown timer options (custom event headings, saved presets, target date/time), stage messages, and audience alerts.
   - `MediaPlayerBar.tsx` — Master transport bar (play/pause, seek, speed, volume, loop) synchronized to output windows.
 - **Output Window Components (`src/components/`):**
-  - `AudienceOutputWindow.tsx` — Fullscreen congregation projection with motion/image backgrounds, scrim/blur, transitions (`cut`, `fade`, `dissolve`, `slide`, `zoom`), lower-third mode, nursery/parent alert pager, announcement crawl, and full-slide countdown.
+  - `AudienceOutputWindow.tsx` — Fullscreen congregation projection with motion/image backgrounds, scrim/blur, transitions (`cut`, `fade`, `dissolve`, `slide`, `zoom`), lower-third mode, nursery/parent alert pager, announcement crawl (shown only when the Audience screen is a selected ticker target), and full-slide countdown.
   - `StageDisplayWindow.tsx` — Stage confidence monitor supporting **Near Stage** (current slide, next slide, speaker notes, timer/clock) and **Far Stage** (high-contrast deep-midnight glassmorphic layout focused on the live slide, giant counter, and Book/Verse/Translation badges).
   - `LedWallOutputWindow.tsx` — Dedicated LED wall display output.
   - `ObsOutputWindow.tsx` — Chroma/alpha-capable browser source output for OBS Studio.
@@ -91,6 +91,8 @@ flowchart LR
   - `SettingsModal.tsx`, `BibleBookVerseModal.tsx`, `BibleVersionModal.tsx`, `GlobalSearchModal.tsx`, `SermonModeModal.tsx`, `SlideDesignerModal.tsx`, `SongEditorModal.tsx`, `StreamingModal.tsx`.
 - **Services & Utilities (`src/services/`, `src/utils/`, `src/types/`):**
   - `storage.ts` — `StorageService` managing persisted app data, settings, church profile, and offline Bible lazy-loading from `src/data/bibles/manifest.json`.
+  - `themeScope.ts` — Resolves the independent slide-settings scopes (`global`, `bible`, `songs`), applies per-section partial overrides on the active theme (main-size defaults: Bible 120px, songs 100px), and keeps those overrides outside the theme library across theme changes.
+  - `tickerTargets.ts` — Normalises and answers the screens that may display the live ticker (`audience`, `stage`, `led`, `stream` for the broadcast monitor/OBS source).
   - `mediaVault.ts` — `IndexedDB` binary blob store for user-uploaded videos, images, audio, and logos.
   - `importer.ts` — Service package and song/media import helpers.
   - `onlineBibleApi.ts` — Optional online Bible lookup client.

@@ -57,7 +57,9 @@ Live Psalms includes **30 offline Bible translations**: 28 English versions (inc
 3. **Parallel Translations:** Select a secondary translation to project two languages side by side.
 
 ### Themes, Backgrounds & Media
-- **Themes:** Choose from worship-inspired themes in the **Themes** tab to change font, alignment, scrim darkness, blur, and lower-third style.
+- **Independent slide settings:** **Slide settings** (header menu, or the button under the Program monitor) edits one section at a time — **All**, **Bible** or **Songs**. The main text defaults to **120px for Bible** and **100px for songs**. The first change to Bible or Songs creates custom settings for that section; those settings are kept when you apply another theme, while everything you did not customise follows the new theme. Use **Reset** to return the section to the applied theme. Section tweaks never add new presets to the **Themes** tab.
+- **Main band alignment:** Under **Sections → Main vertical alignment**, anchor the lyric/verse text to the **top**, **middle** or **bottom** of its band. The top and bottom bands keep their own size controls.
+- **Themes:** Choose a preset in the **Themes** tab to change the look of the **whole service** — songs and scripture share it. Applying a theme also resets any independent Bible/song slide settings; customise those again from **Slide settings** afterwards.
 - **Backgrounds:** Apply still images or looping motion videos at the **Global**, **Item**, or **Single Slide** level (or drag & drop onto the Program monitor).
 - **User Uploads Persistence:** Uploaded videos, images, audio, and church logos are saved locally in your browser/app `IndexedDB` (`mediaVault`) and `localStorage` so they remain available across restarts.
 - **Media Transport Bar:** When playing a full-screen video or audio track, use the bottom transport bar to Play/Pause, Seek, Loop, Adjust Volume, or change Playback Speed.
@@ -85,7 +87,7 @@ You can configure the Stage Monitor for your room layout in **Settings → Displ
   - Switch to **System Clock Target** using **Midnight**, **New Year (Jan 1, 00:00)**, **Next Hour**, or a custom date/time picker so the timer counts down accurately against your computer's system clock.
 - **Stage Messages:** Send instant text cues (with optional Flash) directly to the Stage Monitor without appearing on the Audience screen.
 - **Parent / Nursery Pager Alerts:** Enter a pager code in the Bottom Control Bar to display a non-intrusive corner alert on the Audience screen.
-- **Announcement Ticker:** Trigger a scrolling lower-third announcement bar across the bottom of the Audience screen.
+- **Announcement Ticker:** Trigger a scrolling lower-third announcement bar. Choose the screens that receive it in the **Ticker** tab under **Where the ticker shows** — **Audience screen**, **Stage display**, **LED wall** and/or **Broadcast / OBS**. Turn every screen off to keep the ticker hidden.
 - **OBS Studio Integration:**
   - **Browser Source:** Add `http://<YOUR-LAN-IP>:8080/?output=obs` in OBS (supports transparent background in Settings).
   - **Direct Text Files:** Live Psalms automatically writes `live_title.txt`, `live_slide.txt`, `live_subtitle.txt`, `live_combined.txt`, and `lower_third.txt` to `~/Documents/LivePsalms-OBS`.

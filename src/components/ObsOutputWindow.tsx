@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Slide, Theme, EmergencyState, AudienceAlert } from '../types/presentation';
+import { Slide, Theme, EmergencyState, AudienceAlert, TickerTarget } from '../types/presentation';
 import { BroadcastService, BroadcastPayload } from '../services/broadcast';
+import { StorageService } from '../services/storage';
+import { normaliseTickerTargets, tickerTargetsFromSettings } from '../services/tickerTargets';
 import { Megaphone, Bell } from 'lucide-react';
 
 function isVideoUrl(url?: string | null, bgType?: Slide['backgroundType']): boolean {
@@ -62,11 +64,14 @@ export const ObsOutputWindow: React.FC = () => {
       return null;
     }
   });
+  const [tickerTargets, setTickerTargets] = useState<TickerTarget[]>(() =>
+    tickerTargetsFromSettings(StorageService.getSettings())
+  );
   const [theme, setTheme] = useState<Theme>({
     id: 'default',
     name: 'Modern Worship',
     fontFamily: 'Inter',
-    fontSize: 48,
+    fontSize: 120,
     fontWeight: '800',
     textColor: '#ffffff',
     align: 'center',
@@ -172,6 +177,9 @@ export const ObsOutputWindow: React.FC = () => {
       if (payload.type === 'THEME_CHANGE' && payload.theme) {
         setTheme(payload.theme);
       }
+      if (payload.type === 'APP_SETTINGS_UPDATE' && payload.appSettings) {
+        setTickerTargets(normaliseTickerTargets(payload.appSettings.tickerTargets));
+      }
     });
 
     BroadcastService.requestInitialState();
@@ -186,6 +194,11 @@ export const ObsOutputWindow: React.FC = () => {
       } else if (e.key === 'live_psalms_live_slide_v1') {
         try {
           applySlide(e.newValue ? JSON.parse(e.newValue) : null);
+        } catch (err) {}
+      } else if (e.key === 'live_psalms_app_settings_v1') {
+        try {
+          const parsed = e.newValue ? JSON.parse(e.newValue) : null;
+          setTickerTargets(normaliseTickerTargets(parsed?.tickerTargets));
         } catch (err) {}
       }
     };
@@ -206,6 +219,7 @@ export const ObsOutputWindow: React.FC = () => {
 
   const isPureVideoSlide = !!(liveSlide && isVideoUrl(liveSlide.backgroundUrl, liveSlide.backgroundType) && !liveSlide.content?.trim());
   const isPureImageSlide = !!(liveSlide && liveSlide.backgroundUrl && !isPureVideoSlide && !liveSlide.content?.trim());
+  const showTicker = Boolean(lowerThirdAnnouncement) && tickerTargets.includes('stream');
 
   return (
     <div className="w-screen h-screen bg-transparent text-white relative overflow-hidden select-none flex flex-col justify-end">
@@ -254,7 +268,7 @@ export const ObsOutputWindow: React.FC = () => {
       {!emergency.isClear && !emergency.isLogo && liveSlide && !isPureVideoSlide && liveSlide.content && (
         <div
           className={`relative z-20 w-full px-16 ${
-            lowerThirdAnnouncement ? 'pb-24' : 'pb-12'
+            showTicker ? 'pb-24' : 'pb-12'
           } flex flex-col items-center justify-end animate-slide-fade`}
         >
           <div className="w-full max-w-5xl bg-[#090d18]/90 border-l-2 border-white/25 px-8 py-6 rounded-2xl shadow-2xl text-center border border-slate-700/80">
@@ -282,7 +296,7 @@ export const ObsOutputWindow: React.FC = () => {
       )}
 
       {/* OBS CRAWL LINE TICKER OVERLAY */}
-      {lowerThirdAnnouncement && (
+      {showTicker && lowerThirdAnnouncement && (
         <div className="absolute bottom-4 left-0 right-0 z-30 bg-[#070b15]/95 border-y border-white/15 flex items-center overflow-hidden h-14 animate-slide-fade">
           <div className="h-full px-5 bg-black/70 flex items-center gap-2 text-white font-black text-xs uppercase tracking-wider shrink-0 z-10">
             <Megaphone className="w-4 h-4 text-amber-300 " />

@@ -1,7 +1,9 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Slide, StageDisplayState, AudienceViewMode } from '../types/presentation';
+import { Megaphone } from 'lucide-react';
+import { Slide, StageDisplayState, AudienceViewMode, TickerTarget } from '../types/presentation';
 import { BroadcastService, BroadcastPayload } from '../services/broadcast';
 import { StorageService } from '../services/storage';
+import { normaliseTickerTargets, tickerTargetsFromSettings } from '../services/tickerTargets';
 import { getFlexibleFontSize, getOutputFontSize } from '../utils/fontSize';
 import { useAutoFitFontSize } from '../utils/useAutoFitFontSize';
 
@@ -51,6 +53,22 @@ export const StageDisplayWindow: React.FC = () => {
     };
   });
   const [countdownTargetScreen, setCountdownTargetScreen] = useState<'audience' | 'stage' | 'both'>('both');
+  const [lowerThirdAnnouncement, setLowerThirdAnnouncement] = useState<{
+    title?: string;
+    subtitle?: string;
+    content?: string;
+    speed?: 'slow' | 'normal' | 'fast';
+  } | null>(() => {
+    try {
+      const raw = localStorage.getItem('live_psalms_active_ticker_v1');
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return null;
+    }
+  });
+  const [tickerTargets, setTickerTargets] = useState<TickerTarget[]>(() =>
+    tickerTargetsFromSettings(StorageService.getSettings())
+  );
   const [showVerseRefOnStage, setShowVerseRefOnStage] = useState<boolean>(
     () => StorageService.getSettings().showVerseNumbers ?? true
   );
@@ -145,6 +163,10 @@ export const StageDisplayWindow: React.FC = () => {
       if (payload.type === 'APP_SETTINGS_UPDATE' && payload.appSettings) {
         setShowVerseRefOnStage(payload.appSettings.showVerseNumbers ?? true);
         setStageViewMode(payload.appSettings.stageViewMode || 'near');
+        setTickerTargets(normaliseTickerTargets(payload.appSettings.tickerTargets));
+      }
+      if (payload.type === 'LOWER_THIRD_TRIGGER') {
+        setLowerThirdAnnouncement(payload.lowerThirdText || null);
       }
       if (payload.type === 'THEME_CHANGE' && payload.theme) {
         setOutputFontWeight(payload.theme.fontWeight || '800');
@@ -171,6 +193,13 @@ export const StageDisplayWindow: React.FC = () => {
         const s = StorageService.getSettings();
         setShowVerseRefOnStage(s.showVerseNumbers ?? true);
         setStageViewMode(s.stageViewMode || 'near');
+        setTickerTargets(tickerTargetsFromSettings(s));
+      } else if (e.key === 'live_psalms_active_ticker_v1') {
+        try {
+          setLowerThirdAnnouncement(e.newValue ? JSON.parse(e.newValue) : null);
+        } catch {
+          setLowerThirdAnnouncement(null);
+        }
       } else if (e.key === 'live_psalms_stage_message_v1') {
         try {
           const parsed = e.newValue ? JSON.parse(e.newValue) : null;
@@ -193,6 +222,7 @@ export const StageDisplayWindow: React.FC = () => {
         if (detail.stageViewMode) {
           setStageViewMode(detail.stageViewMode);
         }
+        setTickerTargets(normaliseTickerTargets(detail.tickerTargets));
       }
     };
     window.addEventListener('storage', handleStorageChange);
@@ -231,6 +261,7 @@ export const StageDisplayWindow: React.FC = () => {
   const isOnTime    = isRunning && secs > 180;                // > 3 min
   // Show the timer widget if targeted to stage/both AND (running OR paused with time remaining)
   const showTimer   = (countdownTargetScreen === 'both' || countdownTargetScreen === 'stage') && (isRunning || secs !== 0);
+  const showTicker  = Boolean(lowerThirdAnnouncement) && tickerTargets.includes('stage');
 
   const currentSlide = stageState.currentSlide;
   const nextSlide = stageState.nextSlide;
@@ -561,6 +592,33 @@ export const StageDisplayWindow: React.FC = () => {
           </div>
         )}
       </main>
+
+      {showTicker && lowerThirdAnnouncement && (
+        <footer className="flex h-12 shrink-0 items-center gap-3 overflow-hidden border-t border-white/10 bg-[#070b15] px-4 text-white">
+          <span className="flex h-full shrink-0 items-center gap-1.5 border-r border-white/10 pr-3 text-[10px] font-black uppercase tracking-wider text-amber-300">
+            <Megaphone className="h-3.5 w-3.5" aria-hidden />
+            Announcement
+          </span>
+          <div className="relative flex h-full flex-1 items-center overflow-hidden">
+            <div
+              className="animate-crawl-line flex items-center gap-8 whitespace-nowrap text-base font-extrabold"
+              style={{
+                animationDuration:
+                  lowerThirdAnnouncement.speed === 'slow'
+                    ? '32s'
+                    : lowerThirdAnnouncement.speed === 'fast'
+                    ? '13s'
+                    : '22s'
+              }}
+            >
+              <span>{lowerThirdAnnouncement.content}</span>
+              {lowerThirdAnnouncement.subtitle && (
+                <span className="text-white/70">— {lowerThirdAnnouncement.subtitle}</span>
+              )}
+            </div>
+          </div>
+        </footer>
+      )}
     </div>
   );
 };
