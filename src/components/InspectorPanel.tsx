@@ -438,7 +438,11 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                     value={backgroundValue}
                     onValueChange={value => {
                       if (value === '__default__') {
-                        onUpdateSlide({ backgroundUrl: undefined, backgroundType: undefined });
+                        onUpdateSlide({
+                          backgroundUrl: undefined,
+                          backgroundType: undefined,
+                          backgroundAssetId: undefined
+                        });
                         return;
                       }
                       const asset = mediaList.find(m => m.url === value);
@@ -446,7 +450,11 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                         asset?.type === 'video' ||
                         /\.(mp4|webm|mov)$/i.test(value) ||
                         value.startsWith('data:video');
-                      onUpdateSlide({ backgroundUrl: value, backgroundType: isVideo ? 'video' : 'image' });
+                      onUpdateSlide({
+                        backgroundUrl: value,
+                        backgroundAssetId: asset?.id,
+                        backgroundType: isVideo ? 'video' : 'image'
+                      });
                     }}
                   >
                     <SelectTrigger aria-label="Slide background">

@@ -167,10 +167,14 @@ export class ImporterService {
       '1 Peter', '2 Peter', '1 John', '2 John', '3 John', 'Jude', 'Revelation'
     ];
 
-    // Check if input is a numeric book index (1 to 66)
-    const num = parseInt(clean, 10);
-    if (!isNaN(num) && num >= 1 && num <= 66) {
-      return BIBLE_BOOKS_66[num - 1];
+    // Check if input is a numeric book index (1 to 66). Only a *bare* number is
+    // an index: "1 John" starts with a digit but is a book name, and treating
+    // it as index 1 used to translate Genesis instead.
+    if (/^\d+$/.test(clean)) {
+      const num = parseInt(clean, 10);
+      if (num >= 1 && num <= 66) {
+        return BIBLE_BOOKS_66[num - 1];
+      }
     }
 
     // Direct exact match

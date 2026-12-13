@@ -1935,7 +1935,11 @@ export class StorageService {
   // Persistent Bible Slide Background
   private static BIBLE_BG_KEY = 'live_psalms_bible_bg_v1';
 
-  public static getBibleBackground(): { backgroundUrl?: string; backgroundType?: 'image' | 'video' | 'color' } {
+  public static getBibleBackground(): {
+    backgroundUrl?: string;
+    backgroundType?: 'image' | 'video' | 'color';
+    backgroundAssetId?: string;
+  } {
     try {
       const raw = localStorage.getItem(this.BIBLE_BG_KEY);
       if (raw) return JSON.parse(raw);
@@ -1946,7 +1950,11 @@ export class StorageService {
     };
   }
 
-  public static saveBibleBackground(bg: { backgroundUrl?: string; backgroundType?: 'image' | 'video' | 'color' }) {
+  public static saveBibleBackground(bg: {
+    backgroundUrl?: string;
+    backgroundType?: 'image' | 'video' | 'color';
+    backgroundAssetId?: string;
+  }) {
     try {
       localStorage.setItem(this.BIBLE_BG_KEY, JSON.stringify(bg));
     } catch (e) {}

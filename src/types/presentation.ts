@@ -39,6 +39,11 @@ export interface Slide {
   subtitle?: string;
   sectionLabel?: SectionTag;
   backgroundUrl?: string;
+  /**
+   * MediaVault asset id backing `backgroundUrl`. Blob URLs are session-scoped,
+   * so this id lets the app recover the file after a restart.
+   */
+  backgroundAssetId?: string;
   backgroundType?: 'video' | 'image' | 'color';
   backgroundColor?: string;
   themeId?: string;
@@ -81,6 +86,8 @@ export interface PlaylistItem {
   metadata?: Record<string, any>;
   /** Video URL that loops silently behind ALL slides of this item (item-level BG) */
   videoBackgroundUrl?: string;
+  /** Original reference this item was created from (kept across translation). */
+  sourceRef?: string;
   /** ProPresenter auto-advance slide loop interval in seconds (0 or undefined = disabled) */
   autoAdvanceSeconds?: number;
   /** Remembered last viewed slide ID for this item */
@@ -202,6 +209,8 @@ export interface Theme {
   audienceCameraMirror?: boolean;
   accentColor: string;
   backgroundUrl?: string;
+  /** MediaVault asset id backing `backgroundUrl` (survives a restart). */
+  backgroundAssetId?: string;
   textTransform?: 'none' | 'uppercase' | 'capitalize';
   letterSpacing?: string;
   /** Legacy single-block anchor; the three bands now drive vertical layout. */

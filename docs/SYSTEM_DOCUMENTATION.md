@@ -93,8 +93,8 @@ flowchart LR
   - `storage.ts` — `StorageService` managing persisted app data, settings, church profile, and offline Bible lazy-loading from `src/data/bibles/manifest.json`.
   - `themeScope.ts` — Resolves the independent slide-settings scopes (`global`, `bible`, `songs`), applies per-section partial overrides on the active theme (main-size defaults: Bible 120px, songs 100px), and keeps those overrides outside the theme library across theme changes.
   - `tickerTargets.ts` — Normalises and answers the screens that may display the live ticker (`audience`, `stage`, `led`, `stream` for the broadcast monitor/OBS source).
-  - `mediaVault.ts` — `IndexedDB` binary blob store for user-uploaded videos, images, audio, and logos.
-  - `importer.ts` — Service package and song/media import helpers.
+  - `mediaVault.ts` — `IndexedDB` binary blob store for user-uploaded videos, images, audio, and logos. Slides/themes keep the vault asset id next to the URL so backgrounds recover after a restart; stale blob URLs with no recoverable asset are dropped in favour of the theme background.
+  - `importer.ts` — Service package and song/media import helpers, including canonical Bible book normalization (numbered books such as `1 John` stay books rather than being read as numeric indexes).
   - `onlineBibleApi.ts` — Optional online Bible lookup client.
   - `fontSize.ts` & `useAutoFitFontSize.ts` — Resolution-aware typography scaling and DOM binary-search auto-fit hook (`useAutoFitFontSize`) preventing verse clipping on any screen size.
   - `types/presentation.ts` — Core TypeScript interfaces (`Slide`, `PlaylistItem`, `Theme`, `AppSettings`, `StageDisplayState`, `EmergencyState`, etc.).
